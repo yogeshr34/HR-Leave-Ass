@@ -1,10 +1,12 @@
 """SQLite storage for fictional demo employees, leave requests, and audit events."""
 
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import (
     Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint,
-    create_engine, event, func, inspect, select,
+    create_engine, event, inspect,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -27,9 +29,10 @@ class Employee(Base):
 
     id: Mapped[str] = mapped_column(String(8), primary_key=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
-    email: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    email: Mapped[str] = mapped_column(String(200), nullable=False, unique=True, index=True)
     leave_balance: Mapped[int] = mapped_column(Integer, nullable=False)
-    role: Mapped[str] = mapped_column(String(20), nullable=False, default="employee")
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="employee",
+                                      server_default="employee")
     manager_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(300), nullable=True)
     is_fictional: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -112,21 +115,98 @@ def make_session_factory(engine: Engine) -> sessionmaker:
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def init_db(engine: Engine, seed: bool = True) -> None:
-    columns = {c["name"] for c in inspect(engine).get_columns("employees")} \
-        if inspect(engine).has_table("employees") else None
-    if columns is not None and "role" not in columns:
-        raise RuntimeError("The demo database was created by an older version (no login or roles). "
-                           "It holds only fictional demo data: delete hr_assistant/hr_demo.db and restart.")
-    Base.metadata.create_all(engine)
-    if not seed:
-        return
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+
+def _alembic_config(connection):
+    from alembic.config import Config
+
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    config.attributes["connection"] = connection
+    return config
+
+
+@contextmanager
+def migration_connection(engine: Engine):
+    """A connection for schema changes, in one transaction, with foreign keys checked at the end.
+
+    SQLite can only change most constraints by copying a table, dropping the
+    original, and renaming the copy. With foreign keys enforced, dropping a
+    table that other rows point at fails, so SQLite's documented procedure is
+    to switch enforcement off for the change and run ``foreign_key_check``
+    before committing. The switch only works outside a transaction, so it is
+    set on the raw connection before SQLAlchemy begins one.
+    """
+    with engine.connect() as connection:
+        raw = connection.connection.dbapi_connection
+        raw.execute("PRAGMA foreign_keys=OFF")
+        try:
+            with connection.begin():
+                yield connection
+                broken = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise RuntimeError(f"Migration would leave {len(broken)} rows pointing at missing rows; "
+                                       "nothing was changed.")
+        finally:
+            raw.execute("PRAGMA foreign_keys=ON")
+
+
+def run_alembic(engine: Engine, action: str, revision: str) -> None:
+    """Run an Alembic command (``upgrade``, ``downgrade``, or ``stamp``) on this engine."""
+    from alembic import command
+
+    with migration_connection(engine) as connection:
+        getattr(command, action)(_alembic_config(connection), revision)
+
+
+def migrate(engine: Engine) -> None:
+    """Bring the database schema up to the latest migration.
+
+    A database made before migrations existed has tables but no
+    ``alembic_version`` row. It is stamped with the revision its columns match,
+    so only the missing steps run.
+    """
+    from alembic import command
+
+    with migration_connection(engine) as connection:
+        config = _alembic_config(connection)
+        inspector = inspect(connection)
+        if inspector.has_table("employees") and not inspector.has_table("alembic_version"):
+            columns = {c["name"] for c in inspector.get_columns("employees")}
+            command.stamp(config, "0002" if "role" in columns else "0001")
+        command.upgrade(config, "head")
+
+
+def current_revision(engine: Engine) -> str | None:
+    from alembic.migration import MigrationContext
+
+    with engine.connect() as connection:
+        return MigrationContext.configure(connection).get_current_revision()
+
+
+def seed_demo(engine: Engine) -> None:
+    """Add the fictional demo accounts that are missing.
+
+    Demo accounts without a password (left by an upgrade from the version
+    before login) get their role, manager, and the demo password. Accounts
+    that already have a password are left alone, so role changes persist.
+    """
     from .auth import demo_password_hash  # local import: auth imports this module
+
     with make_session_factory(engine).begin() as session:
-        if session.scalar(select(func.count()).select_from(Employee)):
-            return
-        password_hash = demo_password_hash()
         for i, n, e, b, role, manager in DEMO_EMPLOYEES:  # managers are listed before their reports
-            session.add(Employee(id=i, name=n, email=e, leave_balance=b, role=role, manager_id=manager,
-                                 password_hash=password_hash, is_fictional=True))
+            employee = session.get(Employee, i)
+            if employee is None:
+                session.add(Employee(id=i, name=n, email=e, leave_balance=b, role=role, manager_id=manager,
+                                     password_hash=demo_password_hash(), is_fictional=True))
+            elif employee.password_hash is None and employee.is_fictional:
+                employee.role, employee.manager_id = role, manager
+                employee.password_hash = demo_password_hash()
             session.flush()
+
+
+def init_db(engine: Engine, seed: bool = True) -> None:
+    migrate(engine)
+    if seed:
+        seed_demo(engine)

@@ -40,6 +40,7 @@ everyone.
 | `assistant.py` | Chat flow: the model routes the message and copies the user's words, and Python acts. Emails and IDs are masked before the model sees the message. Extracted values that are not in the user's words are dropped. The employee ID comes from the session, and the word `confirm` is handled in code. |
 | `dates.py` | Turns the user's date wording ("next Monday", "28 December", "in 10 days") into a date in Python. Wording it cannot resolve prompts a request for YYYY-MM-DD. |
 | `eval/` | Evaluation against a real Ollama model: labelled cases, a held-out set, the runner, and saved results. |
+| `db.py`, `migrations/` | SQLite tables, the Alembic migrations that create and upgrade them, and the fictional demo accounts. |
 | `mcp_server.py` | MCP tools for balance, preview, submit, and policy questions. |
 | `pii.py`, `tracing.py` | Email and employee-ID masking, keyed pseudonyms in audit rows, and masked JSONL traces. |
 
@@ -123,9 +124,43 @@ Settings are environment variables: `HR_DATABASE_URL`, `HR_HANDBOOK_PATH`,
 `HR_JWT_SECRET` (at least 32 bytes), `HR_SESSION_TTL_S`, `HR_COOKIE_SECURE`
 (set to `true` behind HTTPS), `HR_SHOW_DEMO_ACCOUNTS`, and `HR_MCP_ACTOR_ID`.
 Without `HR_JWT_SECRET`, a random key is used, so everyone is signed out on
-restart. The demo database `hr_assistant/hr_demo.db` is created and seeded on
-first start. Delete it to reset the demo. A database from before sign-in was
-added must be deleted; the app says so on start.
+restart.
+
+## Database and migrations
+
+Data is stored in SQLite, in `hr_assistant/hr_demo.db` by default (set
+`HR_DATABASE_URL` to change it). The schema is managed with
+[Alembic](https://alembic.sqlalchemy.org) migrations in `migrations/versions/`:
+
+| Revision | Change |
+| --- | --- |
+| `0001` | Employees, leave requests, and audit events. |
+| `0002` | Login and roles: employee role, manager, password hash, and approval details on requests. |
+
+On every start, the app upgrades the database to the latest revision, then adds
+any missing fictional demo accounts. An existing database keeps its data. A
+database from before migrations existed is detected by its columns and
+upgraded from the matching revision, so one from before sign-in gains roles
+and passwords and keeps its leave requests. Delete the file to reset the demo.
+
+Each migration runs in one transaction. While it runs, foreign keys are
+switched off, because SQLite changes most constraints by rebuilding the table.
+They are checked before commit, and the migration is rolled back if any row
+would point at a missing row.
+
+From the project root:
+
+```powershell
+alembic current                                  # revision the database is at
+alembic history                                  # all migrations
+alembic upgrade head                             # apply new migrations (the app also does this)
+alembic downgrade -1                             # undo the latest migration
+alembic revision --autogenerate -m "add x"       # draft a migration after changing db.py
+alembic check                                    # fails if db.py and the migrations differ
+```
+
+After `--autogenerate`, read the generated file before using it. Autogenerate
+misses some changes, such as renamed columns, and it never moves data.
 
 ## Web app
 
@@ -169,7 +204,13 @@ cannot approve, that managers see only their reports, that HR sees everyone,
 that nobody approves their own request, that rejection and cancellation return
 days, and that started leave cannot be cancelled.
 
-There are 151 tests. They use a scripted fake LLM, so they show that the
+Migration tests check that a fresh database matches the models exactly, and
+that a database from before sign-in is upgraded with its requests kept. They
+also check that downgrade and upgrade keep data, that foreign keys are
+enforced again afterwards, and that a migration that breaks links is rolled
+back.
+
+There are 159 tests. They use a scripted fake LLM, so they show that the
 application stays safe whatever the model returns. The evaluation below
 measures the quality of a real model's answers.
 
@@ -241,8 +282,10 @@ P06 passing there is run-to-run variation, not a fix.
   `HR_CONFIRMATION_SECRET`, tokens are invalidated on restart.
 - **Leave arithmetic is simplified.** Days are consecutive calendar days: no weekends, holidays,
   half days, time zones, or accrual.
-- **Storage is SQLite.** It has no migrations or backups, and its write lock serializes all
-  requests. Chat sessions live in memory.
+- **Storage is SQLite.** Its write lock serializes all requests, and there are no backups: copy
+  the database file before a downgrade, since a downgrade drops columns and their data. The
+  migrations use SQLite-specific steps and have only been tested on SQLite. Chat sessions live in
+  memory.
 - **RAG** is BM25 over one small handbook. The answers are verbatim handbook sentences, which is
   safe but terse. There is no reranking, and it has been evaluated only on 56 synthetic cases.
 - **Dates** cover common English wording only, such as weekdays, "tomorrow", "in N days", and
