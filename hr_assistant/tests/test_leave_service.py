@@ -229,6 +229,34 @@ def test_concurrent_duplicates_deduct_once(tmp_path, settings):
     assert {r.remaining_balance for r in results} == {10}
 
 
+# ---------- approvals & cancellation ----------
+
+def test_started_leave_cannot_be_cancelled(components):
+    record = submit(components.service, req(start=TODAY, days=1))
+    with pytest.raises(LeaveError) as error:
+        components.service.cancel("E101", record.request_id)
+    assert error.value.code == "ALREADY_STARTED"
+
+
+def test_cannot_cancel_someone_elses_request(components):
+    record = submit(components.service, req())
+    with pytest.raises(LeaveError) as error:
+        components.service.cancel("E201", record.request_id)  # even their manager
+    assert error.value.code == "NOT_FOUND"
+
+
+def test_cancelled_dates_can_be_requested_again(components):
+    record = submit(components.service, req(days=2))
+    components.service.cancel("E101", record.request_id)
+    assert submit(components.service, req(days=2, reason="Rebooked"), key="key-00000002").remaining_balance == 10
+
+
+def test_short_jwt_secret_refused(settings):
+    from dataclasses import replace
+    with pytest.raises(ValueError):
+        build_components(replace(settings, jwt_secret="too-short"), llm_client=object())
+
+
 # ---------- audit ----------
 
 def test_audit_events_are_pseudonymized(components):

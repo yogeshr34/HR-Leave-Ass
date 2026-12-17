@@ -1,7 +1,7 @@
 """Pydantic models for leave inputs and outputs."""
 
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, field_validator
@@ -87,6 +87,52 @@ class SubmitOut(BaseModel):
     remaining_balance: int
     idempotent_replay: bool
     data_notice: str = DATA_NOTICE
+
+
+class LeaveRequestOut(BaseModel):
+    request_id: int
+    employee_id: str
+    employee_name: str
+    start_date: date
+    end_date: date
+    days: int
+    reason: str
+    status: str
+    created_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    decision_note: str | None
+    can_decide: bool
+    can_cancel: bool
+
+
+class EmployeeOut(BaseModel):
+    employee_id: str
+    name: str
+    email: str
+    role: str
+    manager_id: str | None
+    leave_balance: int
+
+
+class DecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str | None = Field(default=None, max_length=300)
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def clean_note(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, str) or _CONTROL_CHARS.search(value):
+            raise ValueError("note must be plain text")
+        return " ".join(value.split()) or None
+
+
+class LoginIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=1, max_length=200, description="Employee ID or email")
+    password: str = Field(min_length=1, max_length=200)
 
 
 class QuestionIn(BaseModel):

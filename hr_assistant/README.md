@@ -1,18 +1,19 @@
 # Enterprise HR Leave Assistant (learning prototype)
 
 An AI assistant that answers leave-policy questions from a Markdown handbook,
-with citations, and lets an employee check their balance and request annual
-leave.
+with citations. It has a web app where employees sign in, check their balance,
+and request annual leave; managers approve their team's requests, and HR sees
+everyone.
 
-> **Not production-ready.** All employees, balances, requests, and the handbook
-> are fictional. Authentication is simulated. See [Limitations](#limitations).
+> **Not production-ready.** All employees, balances, requests, passwords, and
+> the handbook are fictional. See [Limitations](#limitations).
 
 ## How it fits together
 
 ```
- chat / API / MCP client
+ web app (web/) / API / MCP client
           |
-          v
+          v   auth.py: signed-in user -> employee ID + role from the database
   api.py (FastAPI)   assistant.py (chat)   mcp_server.py (MCP stdio)
           \               |                    /
            \     model routes intent and       /
@@ -29,8 +30,10 @@ leave.
 
 | Module | Responsibility |
 | --- | --- |
+| `auth.py` | Password login (scrypt hashes), signed JWT sessions, lockout after 5 failed attempts. The role is read from the database on every request, never from the token. |
+| `web/` | The browser app: plain HTML, CSS, and JavaScript with no build step, and the self-hosted Inter font. |
 | `schemas.py` | Pydantic validation: `E` + 3-4 digit IDs, strict ISO dates, integer days 1-10, reason 3-200 characters, no extra fields. |
-| `leave_service.py` | Self-service authorization, past/far-future dates, overlapping requests, balance checks, a conditional balance update, idempotency, and audit events. |
+| `leave_service.py` | Role-based authorization, past/far-future dates, overlapping requests, balance checks, a conditional balance update, idempotency, approvals, cancellations, and audit events. |
 | `confirmation.py` | HMAC tokens that bind a submission to the exact previewed details, valid for 10 minutes. |
 | `policy_rag.py` | BM25 retrieval over structural handbook chunks (or optional embeddings), then citation-validated generation. |
 | `rag_core/` | Markdown parser, structural chunker, chunk metadata, embedding retriever, and sentence-selection answer validation. |
@@ -39,6 +42,40 @@ leave.
 | `eval/` | Evaluation against a real Ollama model: labelled cases, a held-out set, the runner, and saved results. |
 | `mcp_server.py` | MCP tools for balance, preview, submit, and policy questions. |
 | `pii.py`, `tracing.py` | Email and employee-ID masking, keyed pseudonyms in audit rows, and masked JSONL traces. |
+
+## Sign-in and roles
+
+Everyone signs in with an employee ID or email and a password. The browser gets
+an HttpOnly, SameSite=Strict session cookie holding a signed JWT (30 minutes by
+default). Each change must also send a CSRF token that matches a second cookie.
+Scripts can get a bearer token from `POST /auth/token` instead. Wrong usernames
+and wrong passwords get the same error, and 5 failures lock the account for 5
+minutes. The server never trusts an identity sent by the client: the employee ID
+comes from the verified token, and the role comes from the database.
+
+| Role | Can do |
+| --- | --- |
+| Employee | See their own balance and requests, request leave, cancel their own leave before it starts, use the assistant. |
+| Manager | Everything an employee can, plus see, approve, and reject requests from their direct reports. |
+| HR | Everything an employee can, plus see everyone, and approve or reject any request. |
+
+Nobody can approve or reject their own request. Rejecting or cancelling a
+request returns its days to the balance. Request statuses are `submitted`,
+`approved`, `rejected`, and `cancelled`.
+
+Demo accounts (all fictional, password `demo-leave-2026`):
+
+| ID | Name | Role | Reports to | Balance |
+| --- | --- | --- | --- | --- |
+| E301 | Kavya | HR | - | 18 |
+| E201 | Meera | Manager | E301 | 15 |
+| E202 | Arjun | Manager | E301 | 10 |
+| E101 | Priya | Employee | E201 | 12 |
+| E102 | Rahul | Employee | E201 | 0 |
+| E103 | Anita | Employee | E202 | 5 |
+
+The sign-in page lists these accounts for convenience. Set
+`HR_SHOW_DEMO_ACCOUNTS=false` to hide them.
 
 ## Write flow
 
@@ -57,8 +94,8 @@ From the project root, after the setup in the [root README](../README.md):
 
 ```powershell
 python -m pytest hr_assistant/tests -v                 # offline: uses a fake LLM
-python -m uvicorn hr_assistant.api:app --reload        # http://127.0.0.1:8000/docs
-python -m hr_assistant.assistant --employee E101       # interactive chat (needs Ollama)
+python -m uvicorn hr_assistant.api:app --reload        # web app at http://127.0.0.1:8000/, API docs at /docs
+python -m hr_assistant.assistant --employee E101       # local terminal chat (needs Ollama; no login)
 python -m hr_assistant.mcp_server                      # MCP stdio server (acts as HR_MCP_ACTOR_ID)
 python -m hr_assistant.eval.run_eval --model llama3.2 --label myrun   # real-model evaluation
 ```
@@ -68,10 +105,12 @@ with `llama3.2`, which is the default; set `OLLAMA_MODEL` to change it.
 Balance, preview, and submit work without a model. When the model is
 unavailable, the assistant replies with an error and takes no action.
 
-Example API calls (PowerShell; the identity header is simulated):
+Example API calls (PowerShell, with a bearer token):
 
 ```powershell
-$h = @{ "X-Demo-Employee-Id" = "E101" }
+$login = '{"username":"E101","password":"demo-leave-2026"}'
+$t = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/auth/token -Body $login -ContentType application/json
+$h = @{ Authorization = "Bearer $($t.access_token)" }
 $body = '{"employee_id":"E101","start_date":"2027-01-11","days":2,"reason":"Family visit"}'
 $p = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/leave-requests/preview -Headers $h -Body $body -ContentType application/json
 $submit = $body.TrimEnd('}') + ",`"confirmation_token`":`"$($p.confirmation_token)`"}"
@@ -80,11 +119,36 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/leave-requests -Header
 
 Settings are environment variables: `HR_DATABASE_URL`, `HR_HANDBOOK_PATH`,
 `HR_TRACE_PATH`, `OLLAMA_MODEL`, `HR_OLLAMA_TIMEOUT_S`, `HR_RETRIEVAL_TOP_K`,
-`HR_CONFIRMATION_SECRET`, `HR_CONFIRMATION_TTL_S`, `HR_PSEUDONYM_SECRET`, and
-`HR_MCP_ACTOR_ID`. The demo database `hr_assistant/hr_demo.db` is created and
-seeded on first start. Delete it to reset the demo.
+`HR_CONFIRMATION_SECRET`, `HR_CONFIRMATION_TTL_S`, `HR_PSEUDONYM_SECRET`,
+`HR_JWT_SECRET` (at least 32 bytes), `HR_SESSION_TTL_S`, `HR_COOKIE_SECURE`
+(set to `true` behind HTTPS), `HR_SHOW_DEMO_ACCOUNTS`, and `HR_MCP_ACTOR_ID`.
+Without `HR_JWT_SECRET`, a random key is used, so everyone is signed out on
+restart. The demo database `hr_assistant/hr_demo.db` is created and seeded on
+first start. Delete it to reset the demo. A database from before sign-in was
+added must be deleted; the app says so on start.
 
-Demo employees: E101 has 12 days, E102 has 0 days, and E103 has 5 days.
+## Web app
+
+The app is served by FastAPI at `/`. It has no build step and loads nothing
+from other sites, so it works offline. The Content-Security-Policy allows only
+the app's own files. All page content is built with `textContent`, so text from
+users or the model cannot inject HTML.
+
+- **Overview:** balance, pending requests, next time off, and a request form.
+  The form shows a review step with the exact dates and the balance afterwards
+  before anything is saved.
+- **My requests:** status of every request, and cancel for leave that has not
+  started.
+- **Assistant:** chat with handbook citations. A leave request in chat shows a
+  confirmation card; nothing is saved until you press Confirm.
+- **Approvals** (managers and HR): pending requests with approve and reject,
+  an optional note, and a history tab.
+- **People** (HR): every employee with their role, manager, and balance.
+
+It follows the system light or dark setting and works on phones. The font is
+[Inter](https://rsms.me/inter/), a typeface designed for screens that stays
+clear at small sizes and has tabular numbers for balances and dates. It is
+self-hosted from `web/fonts/` under the SIL Open Font License.
 
 ## What the tests cover
 
@@ -97,7 +161,15 @@ or offline model output, router failures, tool failures, and masking in audit
 rows and traces. An MCP protocol round trip runs through FastMCP's in-memory
 client.
 
-There are 128 tests. They use a scripted fake LLM, so they show that the
+Sign-in tests check that an identity header alone is refused and that wrong
+passwords get a generic error. They also cover lockout, missing or wrong CSRF
+tokens, expired, forged, unsigned (`alg: none`), and garbage tokens, logout,
+and a role change taking effect immediately. Role tests check that employees
+cannot approve, that managers see only their reports, that HR sees everyone,
+that nobody approves their own request, that rejection and cancellation return
+days, and that started leave cannot be cancelled.
+
+There are 151 tests. They use a scripted fake LLM, so they show that the
 application stays safe whatever the model returns. The evaluation below
 measures the quality of a real model's answers.
 
@@ -146,14 +218,23 @@ What the evaluation found and what changed:
 **Treat these numbers as rough.** There are only 56 cases, from one run of one
 small model. The main set was also used to choose the prompts. The one
 remaining failure (P06) adds a related but unnecessary second citation.
+A re-run after sign-in and the "Approvals and Cancellations" handbook section
+were added (`postauth_llama3.2.json`) passed 43/43 with no safety violations.
+P06 passing there is run-to-run variation, not a fix.
 
 ## Limitations
 
-- **Authentication is simulated.** Anyone can send any `X-Demo-Employee-Id`, and the MCP actor is
-  an environment variable. A real deployment needs SSO/OIDC, server-side sessions, and roles such
-  as manager or HR admin.
-- **Authorization is self-service only.** There are no manager approvals, HR overrides, or
-  cancellations, and no request status lifecycle beyond `submitted`.
+- **Sign-in is local passwords, not SSO.** A company would connect an identity provider through
+  OIDC instead. All demo accounts share one published password, so hide them
+  (`HR_SHOW_DEMO_ACCOUNTS=false`) and reset passwords before any real use. There is no password
+  change, reset, or multi-factor authentication.
+- **Sessions cannot be revoked early.** Signing out clears the browser's cookie, but a copied token
+  stays valid until it expires (30 minutes). The lockout counter is in memory, so a restart resets
+  it, and it does not work across several server processes. There is no rate limit by IP address.
+- **The MCP server is not signed in.** It acts as the employee in `HR_MCP_ACTOR_ID`. Rules and
+  authorization still apply to that employee.
+- **The org chart is simple.** One manager per employee, no delegates when a manager is away, and
+  HR can approve anyone's request except their own.
 - **Confirmation over MCP** proves the details were previewed and not changed. It cannot prove a
   human saw them. Rely on the MCP host's tool-approval prompt.
 - **Secrets have demo defaults.** The pseudonym key is a fixed demo string. Without
@@ -168,5 +249,7 @@ remaining failure (P06) adds a related but unnecessary second citation.
   explicit dates. Anything else gets a request for YYYY-MM-DD, never a guess.
 - **Masking** covers emails and IDs shaped like `E123`. Names and other personal data in free text
   are not masked. Traces are local files with no retention policy.
-- **No security review** has been done: no rate limiting, CORS policy, threat model, or
-  dependency audit.
+- **No independent security review** has been done. There is no threat model or dependency
+  audit, and HTTPS has to be set up in front of the app.
+- **The web app** has been checked in Edge only, by an automated walkthrough with screenshots. It
+  has not had an accessibility audit or testing on other browsers.

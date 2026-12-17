@@ -31,6 +31,20 @@ Two requests from the same employee may not cover overlapping dates.
 Up to 5 unused annual leave days may be carried over into the next calendar year.
 Carried-over days must be used by 31 March of the following year.
 
+## Approvals and Cancellations
+
+### Manager Review
+
+Every annual leave request is reviewed by the employee's manager or by the HR team.
+Nobody can approve or reject their own leave request.
+A rejected request returns its days to the employee's balance.
+
+### Cancelling Leave
+
+Employees can cancel a submitted or approved request before the leave starts.
+Cancelled requests return their days to the balance.
+Leave that has already started can only be changed by contacting HR.
+
 ## Sick Leave
 
 ### Reporting Sickness

@@ -2,8 +2,8 @@
 
 A learning prototype of an AI assistant that answers HR leave-policy questions
 from a Markdown handbook, with citations, and helps employees check and request
-leave. **Not production-ready**: all data is fictional and authentication is
-simulated.
+leave. A web app with sign-in lets employees request leave, managers approve
+it, and HR see everyone. **Not production-ready**: all data is fictional.
 
 All code and documentation are in [hr_assistant/](hr_assistant/). See
 [hr_assistant/README.md](hr_assistant/README.md) for the architecture, the
@@ -27,7 +27,10 @@ From this folder:
 
 ```powershell
 python -m pytest hr_assistant/tests -v                 # tests (offline, fake LLM)
-python -m uvicorn hr_assistant.api:app --reload        # API at http://127.0.0.1:8000/docs
+python -m uvicorn hr_assistant.api:app --reload        # web app at http://127.0.0.1:8000/
 python -m hr_assistant.assistant --employee E101       # interactive chat (needs Ollama)
 python -m hr_assistant.mcp_server                      # MCP stdio server
 ```
+
+Sign in as `E101` (employee), `E201` (manager), or `E301` (HR). All demo
+accounts are fictional and use the password `demo-leave-2026`.

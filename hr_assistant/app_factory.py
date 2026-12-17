@@ -1,5 +1,6 @@
 """Wire settings, storage, service, RAG, and assistant together once."""
 
+import time
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
@@ -8,6 +9,7 @@ from typing import Any, Callable
 from sqlalchemy.engine import Engine
 
 from .assistant import HRAssistant
+from .auth import AuthService
 from .config import Settings
 from .confirmation import ConfirmationSigner
 from .db import init_db, make_engine, make_session_factory
@@ -24,10 +26,12 @@ class Components:
     policy_qa: PolicyQA
     assistant: HRAssistant
     tracer: Tracer
+    auth: AuthService
 
 
 def build_components(settings: Settings | None = None, *, llm_client: Any = None,
-                     today: Callable[[], date] = date.today, seed: bool = True) -> Components:
+                     today: Callable[[], date] = date.today, seed: bool = True,
+                     clock: Callable[[], float] = time.time) -> Components:
     settings = settings or Settings.from_env()
     engine = make_engine(settings.database_url)
     init_db(engine, seed=seed)
@@ -47,4 +51,5 @@ def build_components(settings: Settings | None = None, *, llm_client: Any = None
     policy_qa = PolicyQA(settings.handbook_path, settings.ollama_model, client_factory,
                          top_k=settings.retrieval_top_k)
     assistant = HRAssistant(service, policy_qa, client_factory, settings.ollama_model, tracer, today=today)
-    return Components(settings, engine, service, policy_qa, assistant, tracer)
+    auth = AuthService(make_session_factory(engine), settings.jwt_secret, settings.session_ttl_s, now=clock)
+    return Components(settings, engine, service, policy_qa, assistant, tracer, auth)

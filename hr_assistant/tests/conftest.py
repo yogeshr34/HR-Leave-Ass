@@ -43,7 +43,8 @@ def fake_llm():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(database_url="sqlite://", trace_path=tmp_path / "traces.jsonl",
-                    confirmation_secret="test-secret", ollama_model="fake-model")
+                    confirmation_secret="test-secret", ollama_model="fake-model",
+                    jwt_secret="test-jwt-secret-at-least-32-bytes-long")
 
 
 @pytest.fixture

@@ -21,6 +21,12 @@ class Settings:
     confirmation_secret: str | None = None
     confirmation_ttl_s: int = 600
     pseudonym_secret: str = "demo-only-pseudonym-key"
+    # JWT signing key. Missing means a random key per process: everyone is
+    # signed out when the server restarts.
+    jwt_secret: str | None = None
+    session_ttl_s: int = 1800
+    # Set True when served over HTTPS so the session cookie is never sent in clear text.
+    cookie_secure: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -36,4 +42,7 @@ class Settings:
             confirmation_secret=os.getenv("HR_CONFIRMATION_SECRET") or None,
             confirmation_ttl_s=int(os.getenv("HR_CONFIRMATION_TTL_S", defaults.confirmation_ttl_s)),
             pseudonym_secret=os.getenv("HR_PSEUDONYM_SECRET", defaults.pseudonym_secret),
+            jwt_secret=os.getenv("HR_JWT_SECRET") or None,
+            session_ttl_s=int(os.getenv("HR_SESSION_TTL_S", defaults.session_ttl_s)),
+            cookie_secure=os.getenv("HR_COOKIE_SECURE", "false").lower() == "true",
         )
