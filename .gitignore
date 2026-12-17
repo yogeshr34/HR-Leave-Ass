@@ -1,0 +1,18 @@
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Secrets and local configuration
+.env
+
+# Python caches and test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local databases (the demo SQLite database is created at runtime)
+*.db
+
+# HR assistant runtime traces (masked, but still local runtime output)
+hr_assistant/logs/

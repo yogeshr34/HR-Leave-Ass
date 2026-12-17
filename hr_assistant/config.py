@@ -1,0 +1,39 @@
+"""Runtime settings, read from environment variables with demo defaults."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = PACKAGE_DIR.parent
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = f"sqlite:///{(PACKAGE_DIR / 'hr_demo.db').as_posix()}"
+    handbook_path: Path = PACKAGE_DIR / "data" / "leave_handbook.md"
+    trace_path: Path | None = PACKAGE_DIR / "logs" / "traces.jsonl"
+    ollama_model: str = "llama3"
+    ollama_timeout_s: float = 60.0
+    retrieval_top_k: int = 3
+    # Demo-only defaults. A missing confirmation secret means a random one per
+    # process, so confirmation tokens stop working after a restart.
+    confirmation_secret: str | None = None
+    confirmation_ttl_s: int = 600
+    pseudonym_secret: str = "demo-only-pseudonym-key"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        defaults = cls()
+        trace = os.getenv("HR_TRACE_PATH")
+        return cls(
+            database_url=os.getenv("HR_DATABASE_URL", defaults.database_url),
+            handbook_path=Path(os.getenv("HR_HANDBOOK_PATH", defaults.handbook_path)),
+            trace_path=Path(trace) if trace else defaults.trace_path,
+            ollama_model=os.getenv("OLLAMA_MODEL", defaults.ollama_model),
+            ollama_timeout_s=float(os.getenv("HR_OLLAMA_TIMEOUT_S", defaults.ollama_timeout_s)),
+            retrieval_top_k=int(os.getenv("HR_RETRIEVAL_TOP_K", defaults.retrieval_top_k)),
+            confirmation_secret=os.getenv("HR_CONFIRMATION_SECRET") or None,
+            confirmation_ttl_s=int(os.getenv("HR_CONFIRMATION_TTL_S", defaults.confirmation_ttl_s)),
+            pseudonym_secret=os.getenv("HR_PSEUDONYM_SECRET", defaults.pseudonym_secret),
+        )
