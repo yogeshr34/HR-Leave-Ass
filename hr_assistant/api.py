@@ -11,6 +11,11 @@ Authentication (see auth.py):
   (double-submit), so other sites cannot forge requests.
 - API clients: POST /auth/token returns a bearer token for
   ``Authorization: Bearer <token>``; those requests need no CSRF header.
+- Every token has a server-side session row, so /auth/logout, /auth/logout-all,
+  and password changes end sessions immediately.
+- After an HR password reset, every endpoint except /auth/me, /auth/password,
+  and the sign-out endpoints answers 403 PASSWORD_CHANGE_REQUIRED until the
+  employee sets a new password.
 """
 
 import hmac
@@ -32,7 +37,7 @@ from .db import DEMO_EMPLOYEES, DEMO_PASSWORD
 from .errors import LeaveError
 from .schemas import (
     EMPLOYEE_ID_PATTERN, BalanceOut, ChatConfirmIn, ChatIn, DecisionIn, EmployeeOut, LeaveRequestIn,
-    LeaveRequestOut, LeaveSubmission, LoginIn, PreviewOut, QuestionIn, SubmitOut,
+    LeaveRequestOut, LeaveSubmission, LoginIn, PasswordChangeIn, PreviewOut, QuestionIn, SubmitOut,
 )
 
 WEB_DIR = FilePath(__file__).resolve().parent / "web"
@@ -74,20 +79,35 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
 
     Deps = Annotated[Components, Depends(get_components)]
 
-    def current_user(request: Request, c: Deps) -> Principal:
+    def request_token(request: Request) -> tuple[str | None, bool]:
+        """The presented token, and whether it came from the cookie (which needs CSRF)."""
         header = request.headers.get("Authorization", "")
         if header.lower().startswith("bearer "):
-            return c.auth.principal_from_token(header[7:].strip())
-        token = request.cookies.get(SESSION_COOKIE)
+            return header[7:].strip(), False
+        return request.cookies.get(SESSION_COOKIE), True
+
+    def signed_in(request: Request, c: Deps) -> Principal:
+        """Any valid session, even one that must change its password first."""
+        token, from_cookie = request_token(request)
         principal = c.auth.principal_from_token(token)
-        if request.method not in SAFE_METHODS:
+        if from_cookie and request.method not in SAFE_METHODS:
             cookie_csrf = request.cookies.get(CSRF_COOKIE, "")
             header_csrf = request.headers.get("X-CSRF-Token", "")
             if not cookie_csrf or not hmac.compare_digest(cookie_csrf, header_csrf):
                 raise LeaveError("CSRF_FAILED", "Missing or invalid CSRF token. Reload the page.", 403)
         return principal
 
+    def current_user(principal: Annotated[Principal, Depends(signed_in)]) -> Principal:
+        if principal.must_change_password:
+            raise LeaveError("PASSWORD_CHANGE_REQUIRED", "Set a new password to continue.", 403)
+        return principal
+
+    SignedIn = Annotated[Principal, Depends(signed_in)]
     User = Annotated[Principal, Depends(current_user)]
+
+    def clear_cookies(response: Response) -> None:
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(CSRF_COOKIE, path="/")
 
     # ---------- pages ----------
 
@@ -115,7 +135,7 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
     def login(body: LoginIn, response: Response, c: Deps) -> dict:
         principal = c.auth.authenticate(body.username, body.password)
         cookie = {"max_age": c.auth.ttl_s, "secure": c.settings.cookie_secure, "samesite": "strict", "path": "/"}
-        response.set_cookie(SESSION_COOKIE, c.auth.issue_token(principal), httponly=True, **cookie)
+        response.set_cookie(SESSION_COOKIE, c.auth.issue_token(principal, "browser"), httponly=True, **cookie)
         response.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False, **cookie)
         return {"user": principal.to_dict(), "session_ttl_s": c.auth.ttl_s}
 
@@ -123,18 +143,40 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
     def token(body: LoginIn, c: Deps) -> dict:
         """For API clients: exchange credentials for a bearer token."""
         principal = c.auth.authenticate(body.username, body.password)
-        return {"access_token": c.auth.issue_token(principal), "token_type": "bearer",
-                "expires_in": c.auth.ttl_s}
+        return {"access_token": c.auth.issue_token(principal, "api"), "token_type": "bearer",
+                "expires_in": c.auth.ttl_s, "must_change_password": principal.must_change_password}
 
     @app.post("/auth/logout")
-    def logout(response: Response) -> dict:
-        response.delete_cookie(SESSION_COOKIE, path="/")
-        response.delete_cookie(CSRF_COOKIE, path="/")
+    def logout(request: Request, response: Response, c: Deps) -> dict:
+        """End this session on the server (not just in this browser) and clear the cookies."""
+        c.auth.revoke_token(request_token(request)[0])
+        clear_cookies(response)
         return {"status": "signed_out"}
 
+    @app.post("/auth/logout-all")
+    def logout_all(user: SignedIn, response: Response, c: Deps) -> dict:
+        """End every session of this user, on every device, including this one."""
+        ended = c.auth.revoke_all(user)
+        clear_cookies(response)
+        return {"status": "signed_out", "sessions_ended": ended}
+
     @app.get("/auth/me")
-    def me(user: User) -> dict:
+    def me(user: SignedIn) -> dict:
         return {"user": user.to_dict()}
+
+    @app.post("/auth/password")
+    def change_password(body: PasswordChangeIn, user: SignedIn, c: Deps) -> dict:
+        """Change your own password. Your other sessions are signed out; this one continues."""
+        updated = c.auth.change_password(user, body.current_password, body.new_password)
+        return {"user": updated.to_dict()}
+
+    @app.post("/employees/{employee_id}/reset-password")
+    def reset_password(employee_id: Annotated[str, Path(pattern=EMPLOYEE_ID_PATTERN)], user: User,
+                       c: Deps) -> dict:
+        """HR only: give an employee a one-time temporary password. It is shown once, never stored."""
+        temporary = c.auth.reset_password(user, employee_id)
+        return {"employee_id": employee_id.upper(), "temporary_password": temporary,
+                "must_change_password": True}
 
     # ---------- leave ----------
 

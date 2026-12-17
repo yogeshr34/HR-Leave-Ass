@@ -30,7 +30,7 @@ everyone.
 
 | Module | Responsibility |
 | --- | --- |
-| `auth.py` | Password login (scrypt hashes), signed JWT sessions, lockout after 5 failed attempts. The role is read from the database on every request, never from the token. |
+| `auth.py` | Password login (scrypt hashes), signed JWT sessions backed by a database row so they can be ended, a lockout stored in the database, password change, and HR reset. The role is read from the database on every request, never from the token. |
 | `web/` | The browser app: plain HTML, CSS, and JavaScript with no build step, and the self-hosted Inter font. |
 | `schemas.py` | Pydantic validation: `E` + 3-4 digit IDs, strict ISO dates, integer days 1-10, reason 3-200 characters, no extra fields. |
 | `leave_service.py` | Role-based authorization, past/far-future dates, overlapping requests, balance checks, a conditional balance update, idempotency, approvals, cancellations, and audit events. |
@@ -49,10 +49,40 @@ everyone.
 Everyone signs in with an employee ID or email and a password. The browser gets
 an HttpOnly, SameSite=Strict session cookie holding a signed JWT (30 minutes by
 default). Each change must also send a CSRF token that matches a second cookie.
-Scripts can get a bearer token from `POST /auth/token` instead. Wrong usernames
-and wrong passwords get the same error, and 5 failures lock the account for 5
-minutes. The server never trusts an identity sent by the client: the employee ID
-comes from the verified token, and the role comes from the database.
+Scripts can get a bearer token from `POST /auth/token` instead. The server
+never trusts an identity sent by the client: the employee ID comes from the
+verified token, and the role comes from the database.
+
+**Sessions.** Every token also has a row in `auth_sessions`, and a token works
+only while that row is active. So signing out ends the session on the server,
+and a copied token stops working too. **Sign out everywhere** on the Account
+page (`POST /auth/logout-all`) ends every session of that user, including API
+tokens. Expired rows are deleted automatically.
+
+**Wrong passwords.** Wrong usernames and wrong passwords get the same error.
+Five failures within 5 minutes lock the account for 5 minutes, whether it was
+named by ID or email. The counts are stored in `login_throttle`, so they
+survive a restart and are shared by every server process. They are stored
+under a hash, never as the typed text, because people sometimes type a
+password into the username box.
+
+**Changing a password.** On the Account page (`POST /auth/password`), you enter
+your current password and a new one. New passwords need at least 12
+characters. They can't be the demo password, contain your ID or email name, or
+be mostly one repeated character. There are no "must include a symbol" rules,
+following NIST SP 800-63B. Your other sessions end; this one continues. A wrong
+current password counts towards the lockout, so a stolen session can't be used
+to guess the password.
+
+**Forgotten passwords.** HR presses **Reset** on the People page
+(`POST /employees/{id}/reset-password`). The employee is signed out everywhere,
+and HR sees a one-time temporary password (`xxxx-xxxx-xxxx`, about 59 bits) to
+pass on in person. With it the employee can only set a new password: every
+other endpoint answers `403 PASSWORD_CHANGE_REQUIRED` until they do. HR cannot
+reset their own password that way, and managers cannot reset at all.
+
+Sign-ins, failures, lockouts, sign-outs, password changes, and resets are
+written to `audit_events` with pseudonymous IDs.
 
 | Role | Can do |
 | --- | --- |
@@ -136,6 +166,7 @@ Data is stored in SQLite, in `hr_assistant/hr_demo.db` by default (set
 | --- | --- |
 | `0001` | Employees, leave requests, and audit events. |
 | `0002` | Login and roles: employee role, manager, password hash, and approval details on requests. |
+| `0003` | Server-side sessions (`auth_sessions`), the sign-in lockout (`login_throttle`), and `must_change_password`. Tokens issued before it stop working, so everyone signs in again once. |
 
 On every start, the app upgrades the database to the latest revision, then adds
 any missing fictional demo accounts. An existing database keeps its data. A
@@ -204,13 +235,22 @@ cannot approve, that managers see only their reports, that HR sees everyone,
 that nobody approves their own request, that rejection and cancellation return
 days, and that started leave cannot be cancelled.
 
+Session and password tests check that a copied token stops working after
+sign-out, that "sign out everywhere" ends browser and API sessions but not a
+colleague's, and that a correctly signed token the server never issued is
+refused. They check that the lockout survives a restart, counts ID and email
+together, and never stores the typed username. Password tests cover weak
+passwords, a wrong current password counting towards the lockout, other
+sessions ending, an HR reset forcing a new password, who may reset, CSRF on
+every password endpoint, and audit rows holding no raw IDs or passwords.
+
 Migration tests check that a fresh database matches the models exactly, and
 that a database from before sign-in is upgraded with its requests kept. They
 also check that downgrade and upgrade keep data, that foreign keys are
 enforced again afterwards, and that a migration that breaks links is rolled
 back.
 
-There are 159 tests. They use a scripted fake LLM, so they show that the
+There are 191 tests. They use a scripted fake LLM, so they show that the
 application stays safe whatever the model returns. The evaluation below
 measures the quality of a real model's answers.
 
@@ -267,11 +307,15 @@ P06 passing there is run-to-run variation, not a fix.
 
 - **Sign-in is local passwords, not SSO.** A company would connect an identity provider through
   OIDC instead. All demo accounts share one published password, so hide them
-  (`HR_SHOW_DEMO_ACCOUNTS=false`) and reset passwords before any real use. There is no password
-  change, reset, or multi-factor authentication.
-- **Sessions cannot be revoked early.** Signing out clears the browser's cookie, but a copied token
-  stays valid until it expires (30 minutes). The lockout counter is in memory, so a restart resets
-  it, and it does not work across several server processes. There is no rate limit by IP address.
+  (`HR_SHOW_DEMO_ACCOUNTS=false`) and have HR reset every password before any real use. There is
+  no multi-factor authentication, no self-service "forgot password" by email, and no check
+  against lists of breached passwords.
+- **Lockout is per account only.** Someone trying one password against many accounts is not
+  slowed down: there is no rate limit by IP address. Lockout can also be used to block a user on
+  purpose for 5 minutes at a time.
+- **Sessions are checked against the database on every request.** That is what makes sign-out
+  immediate, but it costs one extra lookup per request. Sessions are not listed by device, and
+  "sign out everywhere" is all or nothing.
 - **The MCP server is not signed in.** It acts as the employee in `HR_MCP_ACTOR_ID`. Rules and
   authorization still apply to that employee.
 - **The org chart is simple.** One manager per employee, no delegates when a manager is away, and

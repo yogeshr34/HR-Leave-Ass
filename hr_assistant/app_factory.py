@@ -51,5 +51,6 @@ def build_components(settings: Settings | None = None, *, llm_client: Any = None
     policy_qa = PolicyQA(settings.handbook_path, settings.ollama_model, client_factory,
                          top_k=settings.retrieval_top_k)
     assistant = HRAssistant(service, policy_qa, client_factory, settings.ollama_model, tracer, today=today)
-    auth = AuthService(make_session_factory(engine), settings.jwt_secret, settings.session_ttl_s, now=clock)
+    auth = AuthService(make_session_factory(engine), settings.jwt_secret, settings.session_ttl_s, now=clock,
+                       pseudonym_secret=settings.pseudonym_secret)
     return Components(settings, engine, service, policy_qa, assistant, tracer, auth)

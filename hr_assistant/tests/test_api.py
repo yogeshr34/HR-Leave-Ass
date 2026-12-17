@@ -6,48 +6,7 @@ from sqlalchemy import update
 from hr_assistant.api import create_app
 from hr_assistant.db import DEMO_PASSWORD, Employee
 
-from .conftest import TODAY
-
 BODY = {"employee_id": "E101", "start_date": "2026-12-14", "days": 3, "reason": "Family visit"}
-
-
-class Clock:
-    def __init__(self):
-        self.now = 1_800_000_000.0
-
-    def __call__(self):
-        return self.now
-
-
-@pytest.fixture
-def clock():
-    return Clock()
-
-
-@pytest.fixture
-def app(settings, fake_llm, clock):
-    application = create_app(settings, llm_client=fake_llm, today=lambda: TODAY, clock=clock)
-    yield application
-    application.state.components.engine.dispose()
-
-
-@pytest.fixture
-def client_for(app):
-    """Return a signed-in TestClient (own cookie jar) and its CSRF header."""
-    clients = []
-
-    def make(username=None, password=DEMO_PASSWORD):
-        client = TestClient(app)
-        clients.append(client)
-        if username is None:
-            return client, {}
-        response = client.post("/auth/login", json={"username": username, "password": password})
-        assert response.status_code == 200, response.text
-        return client, {"X-CSRF-Token": client.cookies.get("hr_csrf")}
-
-    yield make
-    for client in clients:
-        client.close()
 
 
 def submit_leave(client, csrf, body=BODY, key="api-key-0001"):
@@ -71,7 +30,7 @@ def test_login_sets_secure_cookies(client_for):
     assert response.status_code == 200
     assert response.json()["user"] == {"employee_id": "E101", "name": "Priya (fictional)",
                                        "email": "priya.demo@example.invalid", "role": "employee",
-                                       "manager_id": "E201"}
+                                       "manager_id": "E201", "must_change_password": False}
     cookies = response.headers.get_list("set-cookie")
     session = next(c for c in cookies if c.startswith("hr_session="))
     assert "HttpOnly" in session and "SameSite=strict" in session

@@ -329,4 +329,22 @@ dialog::backdrop { background: rgba(15, 23, 42, .45); }
   .chat { height: calc(100vh - 190px); }
   .form-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- passwords & account ---------- */
+.pw-form { display: grid; gap: 14px; max-width: 440px; }
+.field .hint.ok { color: var(--success); }
+.stack { display: grid; gap: 12px; }
+.center { display: flex; justify-content: center; }
+.account-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.login-solo { min-height: 100vh; display: grid; place-items: center; padding: 40px 20px; background: var(--bg); }
+.login-solo .login-card { max-width: 440px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 28px; }
+.login-solo .login-card h1 { font-size: 24px; }
+.login-solo .brand-logo { background: var(--accent); color: #fff; }
+.temp-row { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+.temp-password { flex: 1; text-align: center; padding: 12px 14px; border-radius: var(--radius-sm);
+  background: var(--neutral-soft); border: 1px dashed var(--border-strong); user-select: all;
+  font: 600 20px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .06em; }
+@media (max-width: 900px) { .account-grid { grid-template-columns: 1fr; } }
+
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

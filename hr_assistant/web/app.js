@@ -36,6 +36,7 @@ const ICONS = {
   logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
   menu: "M4 6h16M4 12h16M4 18h16",
   inbox: "M4 13l2.5-7h11L20 13v6H4zM4 13h5l1 2h4l1-2h5",
+  key: "M20 8.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0zM12.3 11.7 4 20M7 17l2 2M9.5 14.5l2 2",
 };
 function icon(name) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -105,6 +106,7 @@ async function api(path, { method = "GET", body, headers = {} } = {}) {
     const error = new ApiError(response.status, data.error_code || (response.status === 422 ? "VALIDATION_ERROR" : "ERROR"),
       message || "Something went wrong. Please try again.");
     if (response.status === 401 && state.user) { resetSession(); renderLogin(error.message); }
+    if (error.code === "PASSWORD_CHANGE_REQUIRED" && state.user) { state.user.must_change_password = true; renderForcedChange(); }
     throw error;
   }
   return data;
@@ -152,9 +154,9 @@ function resetSession() {
 }
 
 // ---------- login ----------
-async function renderLogin(message) {
+async function renderLogin(message, kind = "error") {
   document.title = "Sign in · HR Leave Assistant";
-  const error = h("div", { class: "alert alert-error", role: "alert", hidden: !message }, message || "");
+  const error = h("div", { class: `alert alert-${kind}`, role: "alert", hidden: !message }, message || "");
   const username = h("input", { class: "input", id: "username", name: "username", autocomplete: "username", required: true, placeholder: "E101 or name@example.invalid" });
   const password = h("input", { class: "input", id: "password", name: "password", type: "password", autocomplete: "current-password", required: true });
   const reveal = h("button", { type: "button", class: "btn btn-ghost btn-sm reveal", "aria-label": "Show password" }, "Show");
@@ -176,6 +178,7 @@ async function renderLogin(message) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     error.hidden = true;
+    error.className = "alert alert-error";
     username.setAttribute("aria-invalid", String(!username.value.trim()));
     password.setAttribute("aria-invalid", String(!password.value));
     if (!username.value.trim() || !password.value) {
@@ -189,7 +192,7 @@ async function renderLogin(message) {
       state.user = data.user;
       state.chatSession = newId();
       location.hash = "#/overview";
-      renderShell();
+      if (data.user.must_change_password) renderForcedChange(); else renderShell();
     } catch (err) {
       error.textContent = err.message;
       error.hidden = false;
@@ -235,6 +238,94 @@ async function renderLogin(message) {
   } catch { /* demo accounts disabled */ }
 }
 
+// ---------- passwords ----------
+const MIN_PASSWORD = 12;
+const PASSWORD_HINT = `At least ${MIN_PASSWORD} characters. A few unrelated words work well.`;
+
+function passwordInput(id, label, autocomplete, hint) {
+  const input = h("input", { class: "input", id, name: id, type: "password", autocomplete, required: true, maxlength: 200 });
+  const reveal = h("button", { type: "button", class: "btn btn-ghost btn-sm reveal", "aria-label": `Show ${label.toLowerCase()}` }, "Show");
+  reveal.addEventListener("click", () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    reveal.textContent = show ? "Hide" : "Show";
+    reveal.setAttribute("aria-label", `${show ? "Hide" : "Show"} ${label.toLowerCase()}`);
+  });
+  if (hint) input.setAttribute("aria-describedby", hint.id);
+  return { input, field: h("div", { class: "field" }, h("label", { for: id }, label), h("div", { class: "input-group" }, input, reveal), hint || null) };
+}
+
+function passwordChangeForm({ currentLabel = "Current password", submitLabel = "Change password", onChanged }) {
+  const hint = h("span", { class: "hint", id: "pw-hint" }, PASSWORD_HINT);
+  const current = passwordInput("pw-current", currentLabel, "current-password");
+  const next = passwordInput("pw-new", "New password", "new-password", hint);
+  const again = passwordInput("pw-again", "Confirm new password", "new-password");
+  const error = h("div", { class: "alert alert-error", role: "alert", hidden: true });
+  const submit = h("button", { class: "btn btn-primary", type: "submit" }, submitLabel);
+
+  next.input.addEventListener("input", () => {
+    const n = next.input.value.length;
+    hint.textContent = n === 0 ? PASSWORD_HINT : n < MIN_PASSWORD ? `${plural(MIN_PASSWORD - n, "more character")} needed.` : "Length looks good.";
+    hint.classList.toggle("ok", n >= MIN_PASSWORD);
+  });
+
+  const form = h("form", { class: "pw-form", novalidate: true }, error, current.field, next.field, again.field,
+    h("div", { class: "form-actions" }, submit));
+  const fail = (message, field) => { error.textContent = message; error.hidden = false; if (field) field.focus(); };
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    error.hidden = true;
+    if (!current.input.value) return fail(`Enter your ${currentLabel.toLowerCase()}.`, current.input);
+    if (next.input.value.length < MIN_PASSWORD) return fail(`Your new password needs at least ${MIN_PASSWORD} characters.`, next.input);
+    if (next.input.value !== again.input.value) return fail("The two new passwords don't match.", again.input);
+    if (next.input.value === current.input.value) return fail("Choose a password different from your current one.", next.input);
+    busy(submit, true, "Saving…");
+    try {
+      const data = await api("/auth/password", { method: "POST", body: { current_password: current.input.value, new_password: next.input.value } });
+      form.reset();
+      onChanged(data.user);
+    } catch (err) {
+      if (err.code === "WRONG_PASSWORD") { current.input.value = ""; fail(err.message, current.input); }
+      else if (err.code === "WEAK_PASSWORD") fail(err.message, next.input);
+      else fail(err.message);
+    } finally {
+      busy(submit, false);
+    }
+  });
+  return form;
+}
+
+async function signOut(message, kind) {
+  try { await api("/auth/logout", { method: "POST" }); } catch { /* already signed out */ }
+  resetSession();
+  location.hash = "";
+  renderLogin(message, kind);
+}
+
+function renderForcedChange() {
+  document.title = "Set a new password · HR Leave Assistant";
+  const form = passwordChangeForm({
+    currentLabel: "Temporary password", submitLabel: "Set password and continue",
+    onChanged: (user) => {
+      state.user = user;
+      toast("Password set. You're signed in.", "success");
+      location.hash = "#/overview";
+      renderShell();
+    },
+  });
+  const leave = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "Sign out instead");
+  leave.addEventListener("click", () => signOut());
+  app.replaceChildren(h("main", { class: "login-solo" },
+    h("div", { class: "login-card" },
+      h("div", { class: "brand-mark" }, h("span", { class: "brand-logo" }, "HR"), "Leave Assistant"),
+      h("header", {}, h("h1", {}, "Set a new password"),
+        h("p", { class: "muted" }, `Hi ${firstName(state.user.name)}. HR reset your password, so choose your own to continue. The temporary password stops working once you do.`)),
+      form,
+      h("div", { class: "center" }, leave))));
+  document.getElementById("pw-current").focus();
+}
+
 // ---------- shell & routing ----------
 const VIEWS = {
   overview: { title: "Overview", icon: "home", roles: ["employee", "manager", "hr"], render: renderOverview },
@@ -242,6 +333,7 @@ const VIEWS = {
   requests: { title: "My requests", icon: "list", roles: ["employee", "manager", "hr"], render: renderMyRequests },
   approvals: { title: "Approvals", icon: "check", roles: ["manager", "hr"], render: renderApprovals },
   people: { title: "People", icon: "users", roles: ["manager", "hr"], render: renderPeople },
+  account: { title: "Account", icon: "key", roles: ["employee", "manager", "hr"], render: renderAccount },
 };
 
 function currentView() {
@@ -256,20 +348,15 @@ function renderShell() {
     .filter(([, v]) => v.roles.includes(user.role))
     .map(([key, v]) => h("a", { href: `#/${key}`, "data-view": key }, icon(v.icon), v.title,
       key === "approvals" ? h("span", { class: "count", hidden: true, "aria-label": "pending approvals" }) : null));
-  const signOut = h("button", { class: "btn btn-ghost btn-sm btn-block" }, icon("logout"), "Sign out");
-  signOut.addEventListener("click", async () => {
-    try { await api("/auth/logout", { method: "POST" }); } catch { /* already signed out */ }
-    resetSession();
-    location.hash = "";
-    renderLogin();
-  });
+  const signOutButton = h("button", { class: "btn btn-ghost btn-sm btn-block" }, icon("logout"), "Sign out");
+  signOutButton.addEventListener("click", () => signOut());
   const sidebar = h("aside", { class: "sidebar" },
     h("div", { class: "brand-mark" }, h("span", { class: "brand-logo" }, "HR"), "Leave Assistant"),
     h("nav", { class: "nav", "aria-label": "Main" }, h("div", { class: "nav-label" }, "Workspace"), navLinks),
     h("div", { class: "user-card" },
       h("div", { class: "user-row" }, h("span", { class: "avatar", "aria-hidden": "true" }, initials(user.name)),
         h("div", { class: "who" }, h("strong", {}, user.name), h("span", {}, `${user.employee_id} · ${ROLE_LABEL[user.role]}`))),
-      signOut));
+      signOutButton));
   const shell = h("div", { class: "shell" });
   const menu = h("button", { class: "btn btn-ghost btn-sm", "aria-label": "Open menu" }, icon("menu"));
   menu.addEventListener("click", () => shell.classList.toggle("nav-open"));
@@ -548,17 +635,106 @@ async function renderApprovals(root, tab = "pending") {
 async function renderPeople(root) {
   const people = await api("/employees");
   const nameOf = Object.fromEntries(people.map((p) => [p.employee_id, p.name]));
+  const isHr = state.user.role === "hr";
+  const headings = ["Name", "ID", "Role", "Manager", "Available"].concat(isHr ? ["Password"] : []);
+  const resetCell = (p) => {
+    if (p.employee_id === state.user.employee_id) return h("td", { class: "faint" }, "You");
+    const button = h("button", { class: "btn btn-sm", "aria-label": `Reset password for ${p.name}` }, "Reset");
+    button.addEventListener("click", () => resetPassword(p, button));
+    return h("td", {}, button);
+  };
   root.replaceChildren(
-    pageHead("People", state.user.role === "hr" ? "Everyone in the organization." : "Your direct reports."),
+    pageHead("People", isHr ? "Everyone in the organization." : "Your direct reports."),
     h("section", { class: "card" }, people.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Name", "ID", "Role", "Manager", "Available"].map((t) => h("th", { scope: "col" }, t)))),
+      h("thead", {}, h("tr", {}, headings.map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, people.map((p) => h("tr", {},
         h("td", {}, h("div", { class: "user-row" }, h("span", { class: "avatar", "aria-hidden": "true" }, initials(p.name)),
           h("div", { class: "who" }, h("strong", {}, p.name), h("span", {}, p.email)))),
         h("td", { class: "num muted" }, p.employee_id),
         h("td", {}, roleBadge(p.role)),
         h("td", { class: "muted" }, p.manager_id ? (nameOf[p.manager_id] ? firstName(nameOf[p.manager_id]) : p.manager_id) : "—"),
-        h("td", { class: "num" }, h("strong", {}, plural(p.leave_balance, "day")))))))) : emptyState("No one to show")));
+        h("td", { class: "num" }, h("strong", {}, plural(p.leave_balance, "day"))),
+        isHr ? resetCell(p) : null))))) : emptyState("No one to show")));
+}
+
+async function resetPassword(person, button) {
+  const who = firstName(person.name);
+  const { ok } = await dialog({
+    title: `Reset ${who}'s password?`,
+    message: `${who} will be signed out everywhere and must choose a new password at their next sign-in. You'll see a temporary password once.`,
+    confirmLabel: "Reset password", danger: true,
+  });
+  if (!ok) return;
+  busy(button, true, "Resetting…");
+  try {
+    const result = await api(`/employees/${encodeURIComponent(person.employee_id)}/reset-password`, { method: "POST" });
+    showTemporaryPassword(who, result.temporary_password);
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    busy(button, false);
+  }
+}
+
+function showTemporaryPassword(who, temporary) {
+  const code = h("code", { class: "temp-password", id: "temp-password" }, temporary);
+  const copy = h("button", { type: "button", class: "btn btn-sm" }, "Copy");
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(temporary); copy.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(code); copy.textContent = "Press Ctrl+C"; }
+  });
+  const dlg = h("dialog", { "aria-labelledby": "tmp-title" },
+    h("form", { method: "dialog" },
+      h("div", { class: "dialog-body" },
+        h("h2", { id: "tmp-title" }, "Temporary password"),
+        h("p", { class: "muted" }, `Give this to ${who} in person or by phone, not by email. It's shown only once, and it only lets ${who} set a new password.`),
+        h("div", { class: "temp-row" }, code, copy)),
+      h("div", { class: "dialog-actions" }, h("button", { class: "btn btn-primary", value: "ok" }, "Done"))));
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// ---------- account ----------
+async function renderAccount(root) {
+  const user = state.user;
+  const everywhere = h("button", { class: "btn btn-danger" }, "Sign out everywhere");
+  everywhere.addEventListener("click", async () => {
+    const { ok } = await dialog({
+      title: "Sign out everywhere?",
+      message: "This ends every session for your account, on this device and any other, including API tokens. You'll need to sign in again.",
+      confirmLabel: "Sign out everywhere", danger: true,
+    });
+    if (!ok) return;
+    busy(everywhere, true, "Signing out…");
+    try {
+      const result = await api("/auth/logout-all", { method: "POST" });
+      resetSession();
+      location.hash = "";
+      renderLogin(`Signed out everywhere (${plural(result.sessions_ended, "session")} ended).`, "info");
+    } catch (err) {
+      toast(err.message, "error");
+      busy(everywhere, false);
+    }
+  });
+
+  root.replaceChildren(
+    pageHead("Account", `${user.name} · ${user.employee_id} · ${ROLE_LABEL[user.role]}`),
+    h("div", { class: "account-grid" },
+      h("section", { class: "card", "aria-labelledby": "pw-title" },
+        h("div", { class: "card-head" }, h("h2", { id: "pw-title" }, "Change password")),
+        h("div", { class: "card-body" }, passwordChangeForm({
+          onChanged: (updated) => {
+            state.user = updated;
+            toast("Password changed. Your other devices were signed out.", "success");
+          },
+        }))),
+      h("section", { class: "card", "aria-labelledby": "sessions-title" },
+        h("div", { class: "card-head" }, h("h2", { id: "sessions-title" }, "Sessions")),
+        h("div", { class: "card-body stack" },
+          h("p", { class: "muted" }, "You stay signed in for 30 minutes, or until you sign out."),
+          h("p", { class: "muted" }, "Lost a device, or think someone else knows your password? Sign out everywhere, then change your password."),
+          h("div", {}, everywhere)))));
 }
 
 // ---------- assistant ----------
@@ -658,7 +834,7 @@ async function renderAssistant(root) {
     const data = await api("/auth/me");
     state.user = data.user;
     state.chatSession = newId();
-    renderShell();
+    if (data.user.must_change_password) renderForcedChange(); else renderShell();
   } catch {
     renderLogin();
   }

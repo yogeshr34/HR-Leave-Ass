@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import (
     Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint,
-    create_engine, event, inspect,
+    create_engine, event, false, inspect,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -35,7 +35,37 @@ class Employee(Base):
                                       server_default="employee")
     manager_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                       server_default=false())
     is_fictional: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class AuthSession(Base):
+    """One row per issued token, so a token can be ended before it expires.
+
+    Times are Unix seconds from the auth service's clock.
+    """
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # the token's jti
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)  # browser | api
+    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    revoked_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class LoginThrottle(Base):
+    """Failed sign-in counts, keyed by a hash so typed usernames (or passwords
+    typed into the username box) are never stored."""
+
+    __tablename__ = "login_throttle"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False)
+    window_started_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    locked_until: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class LeaveRequest(Base):

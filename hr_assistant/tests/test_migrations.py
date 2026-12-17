@@ -14,7 +14,7 @@ from hr_assistant.db import (
 )
 from sqlalchemy.exc import IntegrityError
 
-HEAD = "0002"
+HEAD = "0003"
 
 
 @pytest.fixture
@@ -80,16 +80,20 @@ def test_pre_login_database_is_upgraded_and_keeps_its_data(engine):
 
 
 def test_database_created_before_migrations_with_login_is_stamped_not_rebuilt(engine):
-    Base.metadata.create_all(engine)  # how the login version created tables, with no version row
-    with make_session_factory(engine).begin() as s:
-        s.add(Employee(id="E301", name="Kavya (fictional)", email="kavya.demo@example.invalid",
-                       leave_balance=18, role="hr", password_hash="kept", is_fictional=True))
+    # How the login version (before migrations) left things: the 0002 tables, data, no version row.
+    _alembic(engine, "upgrade", "0002")
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO employees (id, name, email, leave_balance, is_fictional, role, password_hash) "
+                       "VALUES ('E301', 'Kavya (fictional)', 'kavya.demo@example.invalid', 18, 1, 'hr', 'kept')"))
+        c.execute(text("DROP TABLE alembic_version"))
 
     init_db(engine)
 
     assert current_revision(engine) == HEAD
+    assert _schema_diff(engine) == []
     with make_session_factory(engine)() as s:
-        assert s.get(Employee, "E301").password_hash == "kept"
+        kavya = s.get(Employee, "E301")
+        assert (kavya.password_hash, kavya.must_change_password) == ("kept", False)
 
 
 @pytest.mark.parametrize("url", ["file", "sqlite://"])

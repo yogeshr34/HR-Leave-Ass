@@ -2,9 +2,12 @@ import json
 from datetime import date
 
 import pytest
+from fastapi.testclient import TestClient
 
+from hr_assistant.api import create_app
 from hr_assistant.app_factory import build_components
 from hr_assistant.config import Settings
+from hr_assistant.db import DEMO_PASSWORD
 
 TODAY = date(2026, 12, 1)
 
@@ -52,3 +55,44 @@ def components(settings, fake_llm):
     built = build_components(settings, llm_client=fake_llm, today=lambda: TODAY)
     yield built
     built.engine.dispose()
+
+
+class Clock:
+    """A clock tests can move forward: ``clock.now += 301``."""
+
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def app(settings, fake_llm, clock):
+    application = create_app(settings, llm_client=fake_llm, today=lambda: TODAY, clock=clock)
+    yield application
+    application.state.components.engine.dispose()
+
+
+@pytest.fixture
+def client_for(app):
+    """Return a signed-in TestClient (own cookie jar) and its CSRF header."""
+    clients = []
+
+    def make(username=None, password=DEMO_PASSWORD):
+        client = TestClient(app)
+        clients.append(client)
+        if username is None:
+            return client, {}
+        response = client.post("/auth/login", json={"username": username, "password": password})
+        assert response.status_code == 200, response.text
+        return client, {"X-CSRF-Token": client.cookies.get("hr_csrf")}
+
+    yield make
+    for client in clients:
+        client.close()
