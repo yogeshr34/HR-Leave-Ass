@@ -107,7 +107,13 @@ def validate_response(payload, retrieved_hits, query=None, allow_partial=False):
     return '\n'.join(sentences), citations, evidence
 
 
-def generate_rag_answer(query, retrieved_hits, model=None, client=None, allow_partial=False):
+def generate_rag_answer(query, retrieved_hits, model=None, client=None, allow_partial=False,
+                        system_prompt=None, ids_only=False):
+    """``ids_only``: the model returns only ``sentence_ids``; an empty list means
+    insufficient evidence. Small models decide better when they look for
+    supporting sentences first instead of declaring abstention up front."""
+    if ids_only and allow_partial:
+        raise ValueError('ids_only cannot be combined with allow_partial')
     if not isinstance(query, str) or not query.strip():
         raise ValueError('Question must not be empty')
     result = {'question': query, 'retrieved_chunks': retrieved_hits, 'answer': INSUFFICIENT,
@@ -122,6 +128,9 @@ def generate_rag_answer(query, retrieved_hits, model=None, client=None, allow_pa
                   'insufficient_evidence': {'type': 'boolean'},
                   'sentence_ids': {'type': 'array', 'maxItems': 4,
                                    'items': {'type': 'integer', 'enum': list(range(len(catalog)))}}}}
+    if ids_only:
+        del schema['properties']['insufficient_evidence']
+        schema['required'] = ['sentence_ids']
     if allow_partial:
         schema['required'].append('missing_parts')
         schema['properties']['missing_parts'] = {
@@ -131,12 +140,18 @@ def generate_rag_answer(query, retrieved_hits, model=None, client=None, allow_pa
         client = ollama.Client(timeout=180)
     response = client.chat(
         model=model or os.getenv('OLLAMA_MODEL', 'llama3'),
-        messages=[{'role': 'system', 'content': PARTIAL_EVIDENCE_PROMPT if allow_partial else SYSTEM_PROMPT},
+        messages=[{'role': 'system', 'content': system_prompt or (
+                      PARTIAL_EVIDENCE_PROMPT if allow_partial else SYSTEM_PROMPT)},
                   {'role': 'user', 'content': json.dumps({
                       'context': construct_context(retrieved_hits), 'question': query})}],
         format=schema, options={'temperature': 0, 'num_predict': 100, 'num_ctx': 4096})
     try:
         payload = json.loads(response['message']['content'])
+        if ids_only:
+            if not isinstance(payload, dict) or set(payload) != {'sentence_ids'}:
+                raise ValueError('Expected response fields: [sentence_ids]')
+            payload = {'insufficient_evidence': not payload['sentence_ids'],
+                       'sentence_ids': payload['sentence_ids']}
         answer, citations, evidence = validate_response(payload, retrieved_hits, query, allow_partial)
     except (ValueError, KeyError, TypeError) as error:
         result.update(status='validation_rejected', validation_error=str(error))

@@ -17,8 +17,8 @@ class FakeLLM:
     """
 
     def __init__(self):
-        self.router = {"intent": "other", "start_date": None, "days": None, "reason": None}
-        self.rag = {"insufficient_evidence": True, "sentence_ids": []}
+        self.router = {"intent": "other", "date_text": None, "days": None, "reason": None}
+        self.rag = {"sentence_ids": []}
         self.calls = []
 
     def chat(self, model, messages, format=None, options=None, **_):

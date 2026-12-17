@@ -12,7 +12,7 @@ write flow, and the limitations.
 ## Setup
 
 You need Python 3.10 or newer. Policy answers and chat also need a local
-[Ollama](https://ollama.com) service with `llama3` pulled. Set `OLLAMA_MODEL`
+[Ollama](https://ollama.com) service with `llama3.2` pulled (the evaluated default). Set `OLLAMA_MODEL`
 to use a different model.
 
 ```powershell

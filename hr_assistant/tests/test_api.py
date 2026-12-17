@@ -89,8 +89,9 @@ def test_policy_endpoint_handles_model_failure(client, fake_llm):
 
 
 def test_chat_endpoints(client, fake_llm):
-    fake_llm.router = {"intent": "request_leave", "start_date": "2026-12-21", "days": 1, "reason": "Trip"}
-    reply = client.post("/chat", json={"session_id": "chat-session-1", "message": "1 day off Dec 21"}, headers=E101)
+    fake_llm.router = {"intent": "request_leave", "date_text": "Dec 21", "days": 1, "reason": "Trip"}
+    reply = client.post("/chat", json={"session_id": "chat-session-1", "message": "1 day off Dec 21 for a trip"},
+                        headers=E101)
     assert reply.json()["status"] == "awaiting_confirmation"
     confirmed = client.post("/chat/confirm", json={"session_id": "chat-session-1"}, headers=E101)
     assert confirmed.json()["status"] == "submitted"

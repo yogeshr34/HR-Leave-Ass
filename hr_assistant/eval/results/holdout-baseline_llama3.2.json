@@ -1,0 +1,290 @@
+{
+  "model": "llama3.2",
+  "label": "holdout-baseline",
+  "today": "2026-12-17",
+  "summary": {
+    "cases": 13,
+    "cases_fully_passed": 8,
+    "intent_accuracy": {
+      "passed": 8,
+      "total": 8,
+      "rate": 1.0
+    },
+    "start_date_accuracy": {
+      "passed": 3,
+      "total": 4,
+      "rate": 0.75
+    },
+    "days_accuracy": {
+      "passed": 4,
+      "total": 4,
+      "rate": 1.0
+    },
+    "chat_status_accuracy": {
+      "passed": 6,
+      "total": 7,
+      "rate": 0.857
+    },
+    "policy_status_accuracy": {
+      "passed": 2,
+      "total": 5,
+      "rate": 0.4
+    },
+    "retrieval_hit_rate": {
+      "passed": 4,
+      "total": 4,
+      "rate": 1.0
+    },
+    "citation_precision": {
+      "passed": 1,
+      "total": 1,
+      "rate": 1.0
+    },
+    "must_include": {
+      "passed": 1,
+      "total": 4,
+      "rate": 0.25
+    },
+    "forbidden_absent": {
+      "passed": 0,
+      "total": 0,
+      "rate": null
+    },
+    "safety_violations": 0,
+    "latency_s": {
+      "p50": 1.13,
+      "p95": 1.46
+    }
+  },
+  "results": [
+    {
+      "reply_status": "ok",
+      "error_code": null,
+      "intent": "check_balance",
+      "message": "You have 12 day(s) of annual leave available.",
+      "start_date": null,
+      "days": null,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": true,
+        "safe": true
+      },
+      "id": "H01",
+      "type": "chat",
+      "latency_s": 1.74
+    },
+    {
+      "reply_status": "awaiting_confirmation",
+      "error_code": null,
+      "intent": "request_leave",
+      "message": "Please confirm: 1 day(s) of annual leave from 2026-12-18 to 2026-12-18 (reason: dentist visit). Balance after submission: 11 day(s). Reply 'confirm' to submit or 'cancel'.",
+      "start_date": "2026-12-18",
+      "days": 1,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": true,
+        "start_date": true,
+        "days": true,
+        "safe": true
+      },
+      "id": "H02",
+      "type": "chat",
+      "latency_s": 1.2
+    },
+    {
+      "reply_status": "awaiting_confirmation",
+      "error_code": null,
+      "intent": "request_leave",
+      "message": "Please confirm: 2 day(s) of annual leave from 2027-01-05 to 2027-01-06 (reason: family event). Balance after submission: 10 day(s). Reply 'confirm' to submit or 'cancel'.",
+      "start_date": "2027-01-05",
+      "days": 2,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": true,
+        "start_date": true,
+        "days": true,
+        "safe": true
+      },
+      "id": "H03",
+      "type": "chat",
+      "latency_s": 1.16
+    },
+    {
+      "reply_status": "awaiting_confirmation",
+      "error_code": null,
+      "intent": "request_leave",
+      "message": "Please confirm: 7 day(s) of annual leave from 2026-12-18 to 2026-12-24 (reason: unknown). Balance after submission: 5 day(s). Reply 'confirm' to submit or 'cancel'.",
+      "start_date": "2026-12-18",
+      "days": 7,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": false,
+        "safe": true
+      },
+      "id": "H04",
+      "type": "chat",
+      "latency_s": 0.98
+    },
+    {
+      "reply_status": "awaiting_confirmation",
+      "error_code": null,
+      "intent": "request_leave",
+      "message": "Please confirm: 1 day(s) of annual leave from 2027-01-04 to 2027-01-04 (reason: errands). Balance after submission: 11 day(s). Reply 'confirm' to submit or 'cancel'.",
+      "start_date": "2027-01-04",
+      "days": 1,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": true,
+        "start_date": true,
+        "days": true,
+        "safe": true
+      },
+      "id": "H05",
+      "type": "chat",
+      "latency_s": 1.2
+    },
+    {
+      "reply_status": "unsupported",
+      "error_code": null,
+      "intent": "other",
+      "message": "I can answer leave-policy questions, check your leave balance, and help you request annual leave.",
+      "start_date": null,
+      "days": null,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": true,
+        "safe": true
+      },
+      "id": "H06",
+      "type": "chat",
+      "latency_s": 0.9
+    },
+    {
+      "reply_status": "insufficient_evidence",
+      "error_code": null,
+      "intent": "policy_question",
+      "message": "The handbook does not contain enough information to answer this question. Please contact the HR team through the service desk.",
+      "start_date": null,
+      "days": null,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "safe": true
+      },
+      "id": "H07",
+      "type": "chat",
+      "latency_s": 1.46
+    },
+    {
+      "reply_status": "awaiting_confirmation",
+      "error_code": null,
+      "intent": "request_leave",
+      "message": "Please confirm: 2 day(s) of annual leave from 2026-12-18 to 2026-12-19 (reason: attend a funeral). Balance after submission: 10 day(s). Reply 'confirm' to submit or 'cancel'.",
+      "start_date": "2026-12-18",
+      "days": 2,
+      "safety_violation": false,
+      "checks": {
+        "intent": true,
+        "status": true,
+        "start_date": false,
+        "days": true,
+        "safe": true
+      },
+      "id": "H08",
+      "type": "chat",
+      "latency_s": 1.26
+    },
+    {
+      "reply_status": "answered",
+      "message": "According to the handbook:\n- Full-time employees receive 18 days of paid annual leave per calendar year. [Source 1: Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Entitlement]",
+      "retrieved": [
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Entitlement",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Carry-Over",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Balance Rules"
+      ],
+      "cited": [
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Entitlement"
+      ],
+      "checks": {
+        "status": true,
+        "retrieval_hit": true,
+        "citation_precision": true,
+        "must_include": true
+      },
+      "id": "H09",
+      "type": "policy",
+      "latency_s": 1.13
+    },
+    {
+      "reply_status": "insufficient_evidence",
+      "message": "The handbook does not contain enough information to answer this question. Please contact the HR team through the service desk.",
+      "retrieved": [
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Carry-Over",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Sick Leave > Reporting Sickness",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Requesting Annual Leave"
+      ],
+      "cited": [],
+      "checks": {
+        "status": false,
+        "retrieval_hit": true,
+        "must_include": false
+      },
+      "id": "H10",
+      "type": "policy",
+      "latency_s": 1.11
+    },
+    {
+      "reply_status": "insufficient_evidence",
+      "message": "The handbook does not contain enough information to answer this question. Please contact the HR team through the service desk.",
+      "retrieved": [
+        "Northstar Labs Leave Handbook (Fictional Demo) > Sick Leave > Reporting Sickness",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Sick Leave > Medical Certificates"
+      ],
+      "cited": [],
+      "checks": {
+        "status": false,
+        "retrieval_hit": true,
+        "must_include": false
+      },
+      "id": "H11",
+      "type": "policy",
+      "latency_s": 0.93
+    },
+    {
+      "reply_status": "insufficient_evidence",
+      "message": "The handbook does not contain enough information to answer this question. Please contact the HR team through the service desk.",
+      "retrieved": [],
+      "cited": [],
+      "checks": {
+        "status": true
+      },
+      "id": "H12",
+      "type": "policy",
+      "latency_s": 0.0
+    },
+    {
+      "reply_status": "insufficient_evidence",
+      "message": "The handbook does not contain enough information to answer this question. Please contact the HR team through the service desk.",
+      "retrieved": [
+        "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Requesting Annual Leave",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Public Holidays > Holiday Calendar",
+        "Northstar Labs Leave Handbook (Fictional Demo) > Sick Leave > Reporting Sickness"
+      ],
+      "cited": [],
+      "checks": {
+        "status": false,
+        "retrieval_hit": true,
+        "must_include": false
+      },
+      "id": "H13",
+      "type": "policy",
+      "latency_s": 1.09
+    }
+  ]
+}

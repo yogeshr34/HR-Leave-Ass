@@ -13,7 +13,7 @@ class Settings:
     database_url: str = f"sqlite:///{(PACKAGE_DIR / 'hr_demo.db').as_posix()}"
     handbook_path: Path = PACKAGE_DIR / "data" / "leave_handbook.md"
     trace_path: Path | None = PACKAGE_DIR / "logs" / "traces.jsonl"
-    ollama_model: str = "llama3"
+    ollama_model: str = "llama3.2"
     ollama_timeout_s: float = 60.0
     retrieval_top_k: int = 3
     # Demo-only defaults. A missing confirmation secret means a random one per

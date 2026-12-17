@@ -33,8 +33,7 @@ def test_retrieval_finds_relevant_section(components, question, section):
 
 
 def test_answer_cites_only_retrieved_evidence(components, fake_llm):
-    fake_llm.rag = lambda messages: {"insufficient_evidence": False,
-                                     "sentence_ids": [sentence_id(messages, "18 days")]}
+    fake_llm.rag = lambda messages: {"sentence_ids": [sentence_id(messages, "18 days")]}
     result = components.policy_qa.answer("How many days of annual leave do full-time employees get?")
     assert result["status"] == "answered"
     assert "18 days of paid annual leave" in result["answer"]
@@ -46,7 +45,7 @@ def test_answer_cites_only_retrieved_evidence(components, fake_llm):
 
 
 def test_unsupported_question_says_insufficient(components, fake_llm):
-    fake_llm.rag = {"insufficient_evidence": True, "sentence_ids": []}
+    fake_llm.rag = {"sentence_ids": []}
     result = components.policy_qa.answer("How long is parental leave?")
     assert result["status"] == "insufficient_evidence"
     assert result["answer"] == INSUFFICIENT_ANSWER
@@ -61,10 +60,15 @@ def test_irrelevant_question_skips_the_model(components, fake_llm):
 
 
 def test_model_cannot_cite_unretrieved_sentence(components, fake_llm):
-    fake_llm.rag = {"insufficient_evidence": False, "sentence_ids": [9999]}
+    fake_llm.rag = {"sentence_ids": [9999]}
     result = components.policy_qa.answer("Can I carry over unused leave days?")
     assert result["status"] == "model_output_rejected"
     assert result["citations"] == []
+
+
+def test_unexpected_fields_rejected(components, fake_llm):
+    fake_llm.rag = {"insufficient_evidence": True, "sentence_ids": [0]}  # old format, contradictory
+    assert components.policy_qa.answer("Can I carry over unused leave days?")["status"] == "model_output_rejected"
 
 
 def test_malformed_model_output(components, fake_llm):
