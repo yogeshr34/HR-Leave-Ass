@@ -75,6 +75,9 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
             response.headers["Content-Security-Policy"] = CSP
         if not request.url.path.startswith("/static"):
             response.headers["Cache-Control"] = "no-store"
+        else:
+            # Revalidate every time (a cheap 304 when unchanged), so a new app.js is never hidden by a cached one.
+            response.headers["Cache-Control"] = "no-cache"
         if components.settings.cookie_secure:
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response

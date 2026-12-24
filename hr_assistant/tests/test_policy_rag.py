@@ -38,7 +38,7 @@ def test_answer_cites_only_retrieved_evidence(components, fake_llm):
     assert result["status"] == "answered"
     assert "18 days of paid annual leave" in result["answer"]
     assert result["citations"] == [{"source_id": result["retrieved"][0]["source_id"],
-                                    "section": "Northstar Labs Leave Handbook (Fictional Demo) > Annual Leave > Entitlement",
+                                    "section": "Zeptop Leave Handbook (Fictional Demo) > Annual Leave > Entitlement",
                                     "document": "leave_handbook.md"}]
     retrieved_ids = {r["source_id"] for r in result["retrieved"]}
     assert {c["source_id"] for c in result["citations"]} <= retrieved_ids

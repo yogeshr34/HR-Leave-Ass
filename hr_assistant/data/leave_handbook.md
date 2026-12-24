@@ -1,4 +1,4 @@
-# Northstar Labs Leave Handbook (Fictional Demo)
+# Zeptop Leave Handbook (Fictional Demo)
 
 This handbook is fictional training material for the Enterprise HR Leave
 Assistant prototype. It is not a real company policy. Employee names, balances,

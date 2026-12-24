@@ -216,7 +216,7 @@ async function renderLogin(message, kind = "error") {
   const demo = h("section", { class: "demo-accounts", hidden: true, "aria-labelledby": "demo-title" });
   const page = h("div", { class: "login" },
     h("section", { class: "login-brand" },
-      h("div", { class: "brand-mark" }, h("span", { class: "brand-logo" }, "HR"), "Northstar Labs"),
+      h("div", { class: "brand-mark" }, h("span", { class: "brand-logo" }, "HR"), "Zeptop"),
       h("div", {},
         h("h1", {}, "Leave, policies, and approvals in one place."),
         h("p", {}, "Check your balance, request time off with a clear preview, ask the handbook questions with cited answers, and review your team's requests."),
