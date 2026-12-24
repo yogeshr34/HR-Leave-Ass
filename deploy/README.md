@@ -36,6 +36,13 @@ seconds on a CPU.
 4. Open `https://<HR_DOMAIN>/`. The first start creates the database and runs
    the migrations.
 
+**Already have Ollama with `llama3.2` on this computer?** Skip the Ollama
+container and the 2 GB download:
+
+```sh
+docker compose -f docker-compose.yml -f deploy/compose.host-ollama.yml up -d --build app caddy backup
+```
+
 To update, pull the new code and run `docker compose up -d --build` again.
 Migrations run when the app starts.
 

@@ -1,0 +1,10 @@
+# Use the Ollama already running on this computer instead of the ollama container
+# (no 2 GB model download). Start only the app, Caddy, and backups:
+#   docker compose -f docker-compose.yml -f deploy/compose.host-ollama.yml up -d app caddy backup
+services:
+  app:
+    environment:
+      OLLAMA_HOST: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # needed on Linux; Docker Desktop has it already
+    depends_on: !reset []
