@@ -10,6 +10,7 @@ and requests in the demo database are also fictional.
 
 Full-time employees receive 18 days of paid annual leave per calendar year.
 Part-time employees receive annual leave in proportion to their contracted hours.
+The new year's days are added when HR closes the leave year in January.
 
 ### Requesting Annual Leave
 
@@ -20,6 +21,12 @@ Leave cannot be requested for dates in the past.
 Leave can be requested up to 365 days in advance.
 Every request must include a short reason.
 
+### Working Days
+
+Annual leave is counted in working days, Monday to Friday.
+Saturdays, Sundays, and days on the holiday calendar that fall inside a request are not deducted.
+A leave request must start on a working day.
+
 ### Balance Rules
 
 A request is rejected when it asks for more days than the employee's available balance.
@@ -29,7 +36,9 @@ Two requests from the same employee may not cover overlapping dates.
 ### Carry-Over
 
 Up to 5 unused annual leave days may be carried over into the next calendar year.
+Unused days above that limit are forfeited when HR closes the leave year.
 Carried-over days must be used by 31 March of the following year.
+Carried-over days that are not used for leave on or before 31 March expire.
 
 ## Approvals and Cancellations
 

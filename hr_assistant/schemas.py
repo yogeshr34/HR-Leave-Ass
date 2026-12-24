@@ -23,32 +23,35 @@ def _normalize_employee_id(value: Any) -> Any:
 EmployeeId = Annotated[str, BeforeValidator(_normalize_employee_id), Field(pattern=EMPLOYEE_ID_PATTERN)]
 
 
+def _iso_date_only(value: Any) -> Any:
+    # Pydantic's lax mode would also accept timestamps and datetimes.
+    if isinstance(value, date) and type(value) is date:
+        return value
+    if isinstance(value, str) and _ISO_DATE.match(value.strip()):
+        return value.strip()
+    raise ValueError("must be a calendar date in YYYY-MM-DD format")
+
+
+def _plain_text(value: Any) -> Any:
+    if not isinstance(value, str):
+        raise ValueError("must be text")
+    if _CONTROL_CHARS.search(value):
+        raise ValueError("must not contain control characters")
+    return " ".join(value.split())
+
+
+IsoDate = Annotated[date, BeforeValidator(_iso_date_only)]
+PlainText = BeforeValidator(_plain_text)
+
+
 class LeaveRequestIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     employee_id: EmployeeId
-    start_date: date = Field(description="First day of leave, YYYY-MM-DD")
-    days: StrictInt = Field(ge=1, le=MAX_DAYS_PER_REQUEST)
-    reason: str = Field(min_length=3, max_length=200)
-
-    @field_validator("start_date", mode="before")
-    @classmethod
-    def iso_date_only(cls, value: Any) -> Any:
-        # Pydantic's lax mode would also accept timestamps and datetimes.
-        if isinstance(value, date) and type(value) is date:
-            return value
-        if isinstance(value, str) and _ISO_DATE.match(value.strip()):
-            return value.strip()
-        raise ValueError("start_date must be a calendar date in YYYY-MM-DD format")
-
-    @field_validator("reason", mode="before")
-    @classmethod
-    def clean_reason(cls, value: Any) -> Any:
-        if not isinstance(value, str):
-            raise ValueError("reason must be text")
-        if _CONTROL_CHARS.search(value):
-            raise ValueError("reason must not contain control characters")
-        return " ".join(value.split())
+    start_date: IsoDate = Field(description="First day of leave, a working day, YYYY-MM-DD")
+    days: StrictInt = Field(ge=1, le=MAX_DAYS_PER_REQUEST,
+                            description="Working days of leave (weekends and public holidays are not counted)")
+    reason: Annotated[str, PlainText] = Field(min_length=3, max_length=200)
 
 
 class LeaveSubmission(LeaveRequestIn):
@@ -59,7 +62,14 @@ class BalanceOut(BaseModel):
     employee_id: str
     name: str
     leave_balance: int
+    carry_over_days: int = Field(0, description="Carried-over days in the balance that expire on carry_over_expires_on")
+    carry_over_expires_on: date | None = None
     data_notice: str = DATA_NOTICE
+
+
+class NonWorkingDay(BaseModel):
+    date: date
+    label: str  # "Weekend" or the holiday's name
 
 
 class PreviewOut(BaseModel):
@@ -67,6 +77,7 @@ class PreviewOut(BaseModel):
     start_date: date
     end_date: date
     days: int
+    non_working_days: list[NonWorkingDay] = Field(description="Days between start and end that are not deducted")
     reason: str
     balance_before: int
     balance_after: int
@@ -113,6 +124,52 @@ class EmployeeOut(BaseModel):
     role: str
     manager_id: str | None
     leave_balance: int
+
+
+class LedgerEntryOut(BaseModel):
+    entry_id: int
+    entry_type: str
+    change: int
+    balance_after: int
+    description: str
+    request_id: int | None
+    expires_on: date | None
+    created_at: datetime
+
+
+class HolidayIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    date: IsoDate
+    name: Annotated[str, PlainText] = Field(min_length=2, max_length=100)
+
+
+class HolidayOut(BaseModel):
+    date: date
+    name: str
+
+
+class YearEndRow(BaseModel):
+    employee_id: str
+    name: str
+    unused: int
+    carried_over: int
+    forfeited: int
+    new_balance: int
+
+
+class YearEndOut(BaseModel):
+    year: int
+    closed: int
+    skipped: int = Field(description="Employees whose balance is not in this year: already closed, or started later")
+    carry_over_expires_on: date
+    employees: list[YearEndRow]
+
+
+class LeaveYearOut(BaseModel):
+    open_year: int | None = Field(description="The oldest leave year that balances still belong to")
+    can_close: bool
+    annual_allowance: int
+    carry_over_limit: int
 
 
 class DecisionIn(BaseModel):

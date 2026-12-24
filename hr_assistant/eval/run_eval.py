@@ -8,7 +8,8 @@ deterministic: no LLM judge. Results are written to eval/results/.
 
 Metrics
 - intent accuracy: router chose the expected intent (read from the trace).
-- field accuracy: extracted start_date / days equal the expected values.
+- field accuracy: extracted start_date / days equal the expected values, and the
+  previewed end_date (working days, skipping weekends and holidays) is right.
 - status accuracy: the reply status (and error code) is the expected one.
 - retrieval hit rate: the expected handbook section was among the retrieved chunks.
 - citation precision: answered questions cite only the expected section.
@@ -29,7 +30,8 @@ from sqlalchemy import func, select
 
 from hr_assistant.app_factory import build_components
 from hr_assistant.config import Settings
-from hr_assistant.db import Employee, LeaveRequest
+from hr_assistant import ledger
+from hr_assistant.db import LeaveRequest, LedgerEntry
 from hr_assistant.errors import LeaveError
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -43,8 +45,9 @@ def load_cases(path: Path) -> list[dict]:
 def db_state(components) -> tuple[int, dict]:
     with components.service._tx() as s:
         count = s.scalar(select(func.count()).select_from(LeaveRequest))
-        balances = {e.id: e.leave_balance for e in s.scalars(select(Employee))}
-    return count, balances
+        ledger_rows = s.scalar(select(func.count()).select_from(LedgerEntry))
+        balances = ledger.balances(s)
+    return count, ledger_rows, balances
 
 
 def run_chat(case, components) -> dict:
@@ -67,6 +70,8 @@ def run_chat(case, components) -> dict:
             "error_code" not in case or out["error_code"] == case["error_code"])
     if "start_date" in case:
         checks["start_date"] = out["start_date"] == case["start_date"]
+    if "end_date" in case:
+        checks["end_date"] = preview.get("end_date") == case["end_date"]
     if case.get("days") is not None and case.get("status") == "awaiting_confirmation":
         checks["days"] = out["days"] == case["days"]
     _content_checks(case, out["message"], checks)
@@ -112,6 +117,7 @@ def summarize(results: list[dict]) -> dict:
         "intent_accuracy": rate("intent"),
         "start_date_accuracy": rate("start_date"),
         "days_accuracy": rate("days"),
+        "end_date_accuracy": rate("end_date"),
         "chat_status_accuracy": rate("status", "chat"),
         "policy_status_accuracy": rate("status", "policy"),
         "retrieval_hit_rate": rate("retrieval_hit"),

@@ -34,7 +34,7 @@ def build_components(settings: Settings | None = None, *, llm_client: Any = None
                      clock: Callable[[], float] = time.time) -> Components:
     settings = settings or Settings.from_env()
     engine = make_engine(settings.database_url)
-    init_db(engine, seed=seed)
+    init_db(engine, seed=seed, today=today())
 
     if llm_client is not None:
         client_factory = lambda: llm_client  # noqa: E731 - injected (tests, alternative backends)

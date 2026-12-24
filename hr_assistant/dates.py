@@ -1,18 +1,46 @@
-"""Resolve the user's own date wording ("next Monday", "28 December") in Python.
+"""Date wording and working-day arithmetic, done in Python, never by the model.
 
 The evaluation showed the language model gets weekday arithmetic wrong (it
 turned "next Monday" into a Sunday), so the model only copies the words the
-user wrote and this module computes the date. Anything it cannot resolve
+user wrote and ``resolve_date`` computes the date. Anything it cannot resolve
 returns ``None`` and the assistant asks for a YYYY-MM-DD date instead of guessing.
 
 Conventions (shown to the user in the preview before anything is submitted):
 - A weekday, with or without "next" / "this" / "coming", means the first such
   day *after* today.
 - A day and month without a year means the next occurrence on or after today.
+
+Leave is counted in working days: Monday to Friday, except public holidays
+(see "Working Days" in the handbook).
 """
 
 import re
+from collections.abc import Container
 from datetime import date, timedelta
+
+WEEKEND = frozenset({5, 6})  # Saturday, Sunday
+
+
+def is_working_day(day: date, holidays: Container[date]) -> bool:
+    return day.weekday() not in WEEKEND and day not in holidays
+
+
+def leave_end_date(start: date, working_days: int, holidays: Container[date]) -> date:
+    """The last day of leave that starts on ``start`` (a working day) and lasts ``working_days``."""
+    if working_days < 1:
+        raise ValueError("working_days must be at least 1")
+    day, remaining = start, working_days - 1
+    while remaining:
+        day += timedelta(days=1)
+        if is_working_day(day, holidays):
+            remaining -= 1
+    return day
+
+
+def working_days_between(first: date, last: date, holidays: Container[date]) -> int:
+    """Working days from ``first`` to ``last``, both included; 0 when ``last`` is before ``first``."""
+    return sum(is_working_day(first + timedelta(days=offset), holidays)
+               for offset in range((last - first).days + 1))
 
 MONTHS = {name: number for number, names in enumerate([
     ("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",),

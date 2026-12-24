@@ -53,7 +53,8 @@ def test_unsupported_question_says_insufficient(components, fake_llm):
 
 
 def test_irrelevant_question_skips_the_model(components, fake_llm):
-    result = components.policy_qa.answer("What is the cafeteria menu on Fridays?")
+    # No word of it is in the handbook. ("Fridays" was, once "Working Days" said "Monday to Friday".)
+    result = components.policy_qa.answer("What is on the cafeteria menu?")
     assert result["status"] == "insufficient_evidence"
     assert result["retrieved"] == []
     assert fake_llm.calls_of("rag") == []

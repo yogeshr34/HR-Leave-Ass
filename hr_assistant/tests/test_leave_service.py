@@ -1,5 +1,5 @@
 import threading
-from datetime import date, timedelta
+from datetime import date, timedelta  # TODAY (conftest) is Tuesday 1 December 2026
 
 import pytest
 from pydantic import ValidationError
@@ -37,9 +37,13 @@ def test_balance_lookup(components):
 
 
 def test_preview_does_not_write(components):
+    # TODAY + 10 is Friday 11 December: 3 working days are Fri, Mon, and Tue.
     preview = components.service.preview("E101", req(days=3))
     assert (preview.balance_before, preview.balance_after) == (12, 9)
-    assert preview.end_date == preview.start_date + timedelta(days=2)
+    assert (preview.start_date, preview.end_date) == (date(2026, 12, 11), date(2026, 12, 15))
+    assert [(d.date, d.label) for d in preview.non_working_days] == [
+        (date(2026, 12, 12), "Weekend"), (date(2026, 12, 13), "Weekend")]
+    assert "not counting 2 weekend day(s)" in preview.message
     assert components.service.get_balance("E101", "E101").leave_balance == 12
     assert count_requests(components) == 0
 
@@ -99,11 +103,14 @@ def test_past_and_far_future_dates(components):
 
 
 def test_overlapping_request_rejected(components):
-    submit(components.service, req(start=TODAY + timedelta(days=10), days=3))
+    submit(components.service, req(start=date(2026, 12, 11), days=3))  # Fri 11 to Tue 15 December
     with pytest.raises(LeaveError) as error:
-        components.service.preview("E101", req(start=TODAY + timedelta(days=12), days=1, reason="Other"))
+        components.service.preview("E101", req(start=date(2026, 12, 14), days=1, reason="Other"))
     assert error.value.code == "OVERLAPPING_REQUEST"
-    components.service.preview("E101", req(start=TODAY + timedelta(days=13), days=1))  # adjacent is fine
+    with pytest.raises(LeaveError) as error:  # ends inside the first request
+        components.service.preview("E101", req(start=date(2026, 12, 10), days=2, reason="Other"))
+    assert error.value.code == "OVERLAPPING_REQUEST"
+    components.service.preview("E101", req(start=date(2026, 12, 16), days=1))  # adjacent is fine
 
 
 # ---------- authorization ----------
@@ -158,7 +165,7 @@ def test_expired_token_rejected():
 
 def test_rules_rechecked_at_submit(components):
     """A valid preview does not bypass rules that changed before submission."""
-    first, second = req(days=8, reason="Trip one"), req(start=TODAY + timedelta(days=40), days=8, reason="Trip two")
+    first, second = req(days=8, reason="Trip one"), req(start=date(2027, 1, 11), days=8, reason="Trip two")
     token_one = components.service.preview("E101", first).confirmation_token
     token_two = components.service.preview("E101", second).confirmation_token
     components.service.submit("E101", first, token_one, "key-00000001")

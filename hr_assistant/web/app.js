@@ -37,6 +37,7 @@ const ICONS = {
   menu: "M4 6h16M4 12h16M4 18h16",
   inbox: "M4 13l2.5-7h11L20 13v6H4zM4 13h5l1 2h4l1-2h5",
   key: "M20 8.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0zM12.3 11.7 4 20M7 17l2 2M9.5 14.5l2 2",
+  calendar: "M4 6h16v14H4zM4 10.5h16M8.5 3v5M15.5 3v5",
 };
 function icon(name) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -78,6 +79,14 @@ const ROLE_LABEL = { employee: "Employee", manager: "Manager", hr: "HR" };
 const STATUS_LABEL = { submitted: "Pending", approved: "Approved", rejected: "Rejected", cancelled: "Cancelled" };
 const todayIso = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/[^A-Za-z0-9]/g, "").slice(0, 32);
+
+const signed = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
+// "Fri 25 Dec (Christmas Day), 2 weekend days" for the days a request does not deduct.
+function notCounted(days) {
+  const holidays = days.filter((d) => d.label !== "Weekend").map((d) => `${fmtDay(d.date)} (${d.label})`);
+  const weekend = days.length - holidays.length;
+  return holidays.concat(weekend ? [plural(weekend, "weekend day")] : []).join(", ");
+}
 
 const pill = (status) => h("span", { class: `pill pill-${status}` }, STATUS_LABEL[status] || status);
 const roleBadge = (role) => h("span", { class: `badge badge-role-${role}` }, ROLE_LABEL[role] || role);
@@ -331,6 +340,7 @@ const VIEWS = {
   overview: { title: "Overview", icon: "home", roles: ["employee", "manager", "hr"], render: renderOverview },
   assistant: { title: "Assistant", icon: "chat", roles: ["employee", "manager", "hr"], render: renderAssistant },
   requests: { title: "My requests", icon: "list", roles: ["employee", "manager", "hr"], render: renderMyRequests },
+  holidays: { title: "Holidays", icon: "calendar", roles: ["employee", "manager", "hr"], render: renderHolidays },
   approvals: { title: "Approvals", icon: "check", roles: ["manager", "hr"], render: renderApprovals },
   people: { title: "People", icon: "users", roles: ["manager", "hr"], render: renderPeople },
   account: { title: "Account", icon: "key", roles: ["employee", "manager", "hr"], render: renderAccount },
@@ -369,6 +379,7 @@ function renderShell() {
   refreshPendingCount();
 }
 
+let routeSeq = 0;
 async function route() {
   if (!state.user) return;
   const name = currentView();
@@ -377,11 +388,17 @@ async function route() {
   document.querySelectorAll(".nav a").forEach((a) => { if (a.dataset.view !== name) a.removeAttribute("aria-current"); else a.setAttribute("aria-current", "page"); });
   const content = document.getElementById("content");
   if (!content) return;
+  // Render off-screen and show the result only if no newer navigation started meanwhile,
+  // so a slow page can never replace the one the user moved on to.
+  const seq = ++routeSeq;
+  const page = h("div", { class: "view" });
   content.replaceChildren(h("div", { class: "empty" }, "Loading…"));
   try {
-    await view.render(content);
+    await view.render(page);
+    if (seq !== routeSeq) return;
+    content.replaceChildren(page);
   } catch (err) {
-    if (err.status === 401) return;
+    if (err.status === 401 || seq !== routeSeq) return;
     content.replaceChildren(h("div", { class: "alert alert-error", role: "alert" }, err.message));
   }
   const heading = content.querySelector("h1");
@@ -425,7 +442,9 @@ async function renderOverview(root) {
     h("div", { class: "card stat" }, h("span", { class: "label" }, "Available to book"),
       h("span", { class: "value" }, balance.leave_balance, h("small", {}, balance.leave_balance === 1 ? "day" : "days")),
       h("div", { class: "meter", role: "img", "aria-label": `${balance.leave_balance} of ${total} days still available` }, meter),
-      h("span", { class: "sub" }, `${plural(reserved, "day")} reserved in active requests`)),
+      h("span", { class: "sub" }, balance.carry_over_days
+        ? `Includes ${plural(balance.carry_over_days, "carried-over day")} to use by ${fmtDate(balance.carry_over_expires_on)}`
+        : `${plural(reserved, "day")} reserved in active requests`)),
     h("div", { class: "card stat" }, h("span", { class: "label" }, "Waiting for approval"),
       h("span", { class: "value" }, pending.length, h("small", {}, pending.length === 1 ? "request" : "requests")),
       h("span", { class: "sub" }, pending.length ? `${plural(pending.reduce((s, r) => s + r.days, 0), "day")} on hold` : "Nothing pending")),
@@ -465,9 +484,9 @@ function renderRequestForm(card, available, values = {}) {
   const form = h("form", { class: "card-body", novalidate: true },
     h("div", { class: "form-grid" },
       h("div", { class: "field" }, h("label", { for: "start" }, "First day"), start),
-      h("div", { class: "field" }, h("label", { for: "days" }, "Days"), days),
+      h("div", { class: "field" }, h("label", { for: "days" }, "Working days"), days),
       h("div", { class: "field full" }, h("label", { for: "reason" }, "Reason"), reason,
-        h("span", { class: "hint" }, `You have ${plural(available, "day")} available. Up to 10 days per request.`)),
+        h("span", { class: "hint" }, `You have ${plural(available, "day")} available. Weekends and public holidays aren't deducted. Up to 10 working days per request.`)),
       h("div", { class: "full" }, error)),
     h("div", { class: "form-actions" }, submit));
 
@@ -526,12 +545,13 @@ function renderReview(card, body, preview, available) {
       h("p", { class: "muted" }, "Check the details. Nothing is submitted until you confirm."),
       h("dl", {},
         h("dt", {}, "Dates"), h("dd", {}, fmtRange(preview.start_date, preview.end_date)),
-        h("dt", {}, "Days"), h("dd", { class: "num" }, plural(preview.days, "day")),
+        h("dt", {}, "Deducted"), h("dd", { class: "num" }, plural(preview.days, "working day")),
+        preview.non_working_days.length ? [h("dt", {}, "Not counted"), h("dd", {}, notCounted(preview.non_working_days))] : null,
         h("dt", {}, "Reason"), h("dd", {}, preview.reason),
         h("dt", {}, "Balance"), h("dd", { class: "balance-change num" },
           h("span", {}, plural(preview.balance_before, "day")), h("span", { "aria-hidden": "true" }, "→"),
           h("span", { class: "sr-only" }, "after submitting:"), h("strong", { class: "to" }, plural(preview.balance_after, "day")))),
-      h("p", { class: "faint" }, "Days are counted as consecutive calendar days, including weekends."),
+      h("p", { class: "faint" }, "Only working days are deducted. Weekends and public holidays in between are free."),
       error,
       h("div", { class: "form-actions" }, edit, confirm)));
   confirm.focus();
@@ -539,7 +559,7 @@ function renderReview(card, body, preview, available) {
 
 // ---------- my requests ----------
 async function renderMyRequests(root) {
-  const rows = await api("/leave-requests?scope=mine");
+  const [rows, history] = await Promise.all([api("/leave-requests?scope=mine"), api("/me/ledger")]);
   const table = rows.length ? h("div", { class: "table-wrap" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Dates", "Days", "Reason", "Status", "Submitted", ""].map((t) => h("th", { scope: "col" }, t)))),
     h("tbody", {}, rows.map((r) => {
@@ -567,7 +587,96 @@ async function renderMyRequests(root) {
     })))) : emptyState("No leave requests yet", "Request leave from the overview or ask the assistant.");
   root.replaceChildren(
     pageHead("My requests", "Everything you've requested, newest first.", h("a", { href: "#/overview", class: "btn btn-primary" }, "Request leave")),
-    h("section", { class: "card" }, table));
+    h("section", { class: "card" }, table),
+    h("section", { class: "card", "aria-labelledby": "history-title" },
+      h("div", { class: "card-head" }, h("div", {}, h("h2", { id: "history-title" }, "Balance history"),
+        h("p", { class: "faint" }, "Every change to your annual leave balance, newest first."))),
+      ledgerTable(history)));
+}
+
+const LEDGER_LABEL = { opening: "Opening balance", leave: "Leave booked", refund: "Days returned", year_end: "Year closed",
+  carry_over: "Carried over", allowance: "New allowance", expiry: "Carry-over expired" };
+
+function ledgerTable(entries) {
+  if (!entries.length) return emptyState("No balance changes yet");
+  return h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["When", "Change", "What", "Balance"].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, entries.map((e) => {
+      const label = LEDGER_LABEL[e.entry_type] || e.entry_type;
+      return h("tr", {},
+      h("td", { class: "muted num" }, fmtStamp(e.created_at)),
+      h("td", { class: `num delta ${e.change > 0 ? "delta-pos" : e.change < 0 ? "delta-neg" : ""}` }, signed(e.change)),
+      h("td", {}, h("strong", { class: "ledger-type" }, label),
+        e.description !== label ? h("span", { class: "faint" }, e.description) : null),
+      h("td", { class: "num" }, h("strong", {}, plural(e.balance_after, "day"))));
+    }))));
+}
+
+// ---------- holidays ----------
+async function renderHolidays(root) {
+  const holidays = await api("/holidays");
+  const today = todayIso();
+  const isHr = state.user.role === "hr";
+  const years = [...new Set(holidays.map((d) => d.date.slice(0, 4)))];
+
+  const removeButton = (d) => {
+    const button = h("button", { class: "btn btn-sm btn-danger", "aria-label": `Remove ${d.name}` }, "Remove");
+    button.addEventListener("click", async () => {
+      const { ok } = await dialog({ title: `Remove ${d.name}?`, danger: true, confirmLabel: "Remove holiday",
+        message: `${fmtDate(d.date)} becomes a working day again, so leave booked from now on will count it.` });
+      if (!ok) return;
+      busy(button, true);
+      try { await api(`/holidays/${d.date}`, { method: "DELETE" }); toast(`${d.name} removed.`, "success"); route(); }
+      catch (err) { toast(err.message, "error"); busy(button, false); }
+    });
+    return button;
+  };
+
+  const yearCards = years.length ? years.map((year) => h("section", { class: "card", "aria-labelledby": `hol-${year}` },
+    h("div", { class: "card-head" }, h("h2", { id: `hol-${year}` }, year)),
+    h("div", { class: "card-body flush" }, h("div", { class: "list" },
+      holidays.filter((d) => d.date.startsWith(year)).map((d) => {
+        const date = asDate(d.date);
+        const past = d.date < today;
+        const weekend = [0, 6].includes(date.getUTCDay());
+        return h("div", { class: `list-item${past ? " is-past" : ""}` },
+          h("div", { class: "date-chip", "aria-hidden": "true" }, h("span", { class: "m" }, monthFmt.format(date)), h("span", { class: "d" }, date.getUTCDate())),
+          h("div", { class: "main-text" }, h("strong", {}, d.name),
+            h("span", {}, `${fmtDate(d.date)}${weekend ? " · falls on a weekend" : ""}${past ? " · passed" : ""}`)),
+          isHr && !past ? removeButton(d) : null);
+      }))))) : [h("section", { class: "card" }, emptyState("No public holidays yet"))];
+
+  root.replaceChildren(
+    pageHead("Public holidays", "These days are never deducted from your leave balance."),
+    isHr ? holidayForm() : null,
+    ...yearCards);
+
+  function holidayForm() {
+    const date = h("input", { class: "input", id: "hol-date", type: "date", min: today, required: true });
+    const name = h("input", { class: "input", id: "hol-name", maxlength: 100, required: true, placeholder: "e.g. Founders' Day" });
+    const error = h("div", { class: "alert alert-error", role: "alert", hidden: true });
+    const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Add holiday");
+    const form = h("form", { class: "card-body stack", novalidate: true },
+      h("div", { class: "form-row" },
+        h("div", { class: "field" }, h("label", { for: "hol-date" }, "Date"), date),
+        h("div", { class: "field" }, h("label", { for: "hol-name" }, "Name"), name),
+        submit),
+      error,
+      h("p", { class: "faint" }, "Holidays can't be changed on dates that someone's active leave already covers, because that would change what the leave cost."));
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      error.hidden = true;
+      if (!date.value || name.value.trim().length < 2) { error.textContent = "Choose a date and enter a name."; error.hidden = false; return; }
+      busy(submit, true, "Adding…");
+      try {
+        await api("/holidays", { method: "POST", body: { date: date.value, name: name.value.trim() } });
+        toast(`${name.value.trim()} added.`, "success");
+        route();
+      } catch (err) { error.textContent = err.message; error.hidden = false; busy(submit, false); }
+    });
+    return h("section", { class: "card", "aria-labelledby": "hol-add" },
+      h("div", { class: "card-head" }, h("h2", { id: "hol-add" }, "Add a holiday")), form);
+  }
 }
 
 // ---------- approvals ----------
@@ -633,9 +742,9 @@ async function renderApprovals(root, tab = "pending") {
 
 // ---------- people ----------
 async function renderPeople(root) {
-  const people = await api("/employees");
-  const nameOf = Object.fromEntries(people.map((p) => [p.employee_id, p.name]));
   const isHr = state.user.role === "hr";
+  const [people, leaveYear] = await Promise.all([api("/employees"), isHr ? api("/leave-years/current") : null]);
+  const nameOf = Object.fromEntries(people.map((p) => [p.employee_id, p.name]));
   const headings = ["Name", "ID", "Role", "Manager", "Available"].concat(isHr ? ["Password"] : []);
   const resetCell = (p) => {
     if (p.employee_id === state.user.employee_id) return h("td", { class: "faint" }, "You");
@@ -654,7 +763,42 @@ async function renderPeople(root) {
         h("td", {}, roleBadge(p.role)),
         h("td", { class: "muted" }, p.manager_id ? (nameOf[p.manager_id] ? firstName(nameOf[p.manager_id]) : p.manager_id) : "—"),
         h("td", { class: "num" }, h("strong", {}, plural(p.leave_balance, "day"))),
-        isHr ? resetCell(p) : null))))) : emptyState("No one to show")));
+        isHr ? resetCell(p) : null))))) : emptyState("No one to show")),
+    leaveYear && leaveYear.open_year ? yearEndCard(leaveYear) : null);
+}
+
+function yearEndCard(status) {
+  const year = status.open_year;
+  const limit = status.carry_over_limit;
+  const button = h("button", { class: "btn btn-primary", disabled: !status.can_close }, `Close ${year}`);
+  button.addEventListener("click", async () => {
+    const { ok } = await dialog({
+      title: `Close the ${year} leave year?`, confirmLabel: `Close ${year}`,
+      message: `For everyone: up to ${limit} unused days carry over (to use by 31 March ${year + 1}), the rest are forfeited, and the ${year + 1} allowance of ${status.annual_allowance} days is added. This can't be undone.`,
+    });
+    if (!ok) return;
+    busy(button, true, "Closing…");
+    try {
+      const out = await api(`/leave-years/${year}/close`, { method: "POST" });
+      toast(out.closed ? `${year} closed for ${out.closed} ${out.closed === 1 ? "person" : "people"}.` : `${year} was already closed for everyone.`, "success");
+      await renderPeople(document.getElementById("content"));
+      if (out.employees.length) {
+        document.getElementById("year-result").replaceChildren(h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Name", "Unused", "Carried over", "Forfeited", "New balance"].map((t) => h("th", { scope: "col" }, t)))),
+          h("tbody", {}, out.employees.map((r) => h("tr", {},
+            h("td", {}, firstName(r.name), h("span", { class: "faint" }, ` ${r.employee_id}`)),
+            h("td", { class: "num" }, r.unused), h("td", { class: "num" }, r.carried_over),
+            h("td", { class: "num" }, r.forfeited), h("td", { class: "num" }, h("strong", {}, plural(r.new_balance, "day")))))))));
+      }
+    } catch (err) { toast(err.message, "error"); busy(button, false); }
+  });
+  return h("section", { class: "card", "aria-labelledby": "year-title" },
+    h("div", { class: "card-head" }, h("h2", { id: "year-title" }, "Leave year")),
+    h("div", { class: "card-body stack" },
+      h("p", { class: "muted" }, `Balances are for ${year}. Closing the year keeps up to ${limit} unused days per person (to use by 31 March ${year + 1}), forfeits the rest, and adds the ${year + 1} allowance of ${status.annual_allowance} days.`),
+      status.can_close ? null : h("p", { class: "faint" }, `You can close ${year} from 1 January ${year + 1}.`),
+      h("div", {}, button)),
+    h("div", { id: "year-result" }));
 }
 
 async function resetPassword(person, button) {
@@ -792,7 +936,8 @@ async function renderAssistant(root) {
       const card = h("div", { class: "confirm-card" },
         h("strong", {}, "Confirm this request"),
         h("dl", {}, h("dt", {}, "Dates"), h("dd", {}, fmtRange(p.start_date, p.end_date)),
-          h("dt", {}, "Days"), h("dd", {}, plural(p.days, "day")),
+          h("dt", {}, "Deducted"), h("dd", {}, plural(p.days, "working day")),
+          p.non_working_days && p.non_working_days.length ? [h("dt", {}, "Not counted"), h("dd", {}, notCounted(p.non_working_days))] : null,
           h("dt", {}, "Reason"), h("dd", {}, p.reason),
           h("dt", {}, "Balance after"), h("dd", {}, plural(p.balance_after, "day"))),
         h("div", { class: "btns" }, no, ok));

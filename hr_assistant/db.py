@@ -1,4 +1,4 @@
-"""SQLite storage for fictional demo employees, leave requests, and audit events."""
+"""SQLite storage for fictional demo employees, leave, the leave ledger, holidays, and audit events."""
 
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import (
     Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint,
-    create_engine, event, false, inspect,
+    create_engine, event, false, inspect, select,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
@@ -30,7 +30,7 @@ class Employee(Base):
     id: Mapped[str] = mapped_column(String(8), primary_key=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str] = mapped_column(String(200), nullable=False, unique=True, index=True)
-    leave_balance: Mapped[int] = mapped_column(Integer, nullable=False)
+    # No balance column: the balance is the sum of the employee's leave_ledger rows.
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="employee",
                                       server_default="employee")
     manager_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
@@ -88,6 +88,42 @@ class LeaveRequest(Base):
     is_fictional: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
+class LedgerEntry(Base):
+    """One change to an employee's annual leave balance. The balance is the sum of ``delta``.
+
+    Rows are only ever added, never changed or deleted, so the history explains
+    every balance. ``entry_type`` is one of the constants in ``ledger.py``.
+    """
+
+    __tablename__ = "leave_ledger"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "entry_type", "year"),  # one year-end, carry-over, allowance per year
+        UniqueConstraint("request_id", "entry_type"),           # one deduction and one refund per request
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"), nullable=False, index=True)
+    entry_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    delta: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[str] = mapped_column(String(200), nullable=False)
+    # The leave year an opening, year-end, carry-over, or allowance row belongs to.
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_id: Mapped[int | None] = mapped_column(ForeignKey("leave_requests.id"), nullable=True)
+    expires_on: Mapped[date | None] = mapped_column(Date, nullable=True)  # carry-over rows only
+    # On an expiry row: the carry-over row it ends.
+    expires_entry_id: Mapped[int | None] = mapped_column(ForeignKey("leave_ledger.id"), nullable=True, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class Holiday(Base):
+    """Public holidays: they are not working days, so leave never deducts them."""
+
+    __tablename__ = "holidays"
+
+    day: Mapped[date] = mapped_column("date", Date, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
 class AuditEvent(Base):
     """Audit rows hold pseudonyms and masked details, never raw IDs or emails."""
 
@@ -112,6 +148,12 @@ DEMO_EMPLOYEES = [
     ("E101", "Priya (fictional)", "priya.demo@example.invalid", 12, "employee", "E201"),
     ("E102", "Rahul (fictional)", "rahul.demo@example.invalid", 0, "employee", "E201"),
     ("E103", "Anita (fictional)", "anita.demo@example.invalid", 5, "employee", "E202"),
+]
+# A fictional office calendar. HR can change it in the app.
+DEMO_HOLIDAYS = [
+    (date(year, month, day), name) for year in (2026, 2027) for month, day, name in [
+        (1, 1, "New Year's Day"), (1, 26, "Republic Day"), (5, 1, "Labour Day"),
+        (8, 15, "Independence Day"), (10, 2, "Gandhi Jayanti"), (12, 25, "Christmas Day")]
 ]
 
 
@@ -215,28 +257,36 @@ def current_revision(engine: Engine) -> str | None:
         return MigrationContext.configure(connection).get_current_revision()
 
 
-def seed_demo(engine: Engine) -> None:
-    """Add the fictional demo accounts that are missing.
+def seed_demo(engine: Engine, today: date | None = None) -> None:
+    """Add the fictional demo accounts that are missing, and the demo holidays to an empty calendar.
 
-    Demo accounts without a password (left by an upgrade from the version
-    before login) get their role, manager, and the demo password. Accounts
-    that already have a password are left alone, so role changes persist.
+    A new demo account gets an opening balance row in the ledger for the leave
+    year that ``today`` (default: the real date) falls in. Demo accounts
+    without a password (left by an upgrade from the version before login) get
+    their role, manager, and the demo password. Accounts that already have a
+    password are left alone, so role changes persist.
     """
     from .auth import demo_password_hash  # local import: auth imports this module
 
+    year = (today or date.today()).year
     with make_session_factory(engine).begin() as session:
         for i, n, e, b, role, manager in DEMO_EMPLOYEES:  # managers are listed before their reports
             employee = session.get(Employee, i)
             if employee is None:
-                session.add(Employee(id=i, name=n, email=e, leave_balance=b, role=role, manager_id=manager,
+                session.add(Employee(id=i, name=n, email=e, role=role, manager_id=manager,
                                      password_hash=demo_password_hash(), is_fictional=True))
+                session.flush()
+                session.add(LedgerEntry(employee_id=i, entry_type="opening", delta=b, year=year,
+                                        note=f"Opening balance for {year}"))
             elif employee.password_hash is None and employee.is_fictional:
                 employee.role, employee.manager_id = role, manager
                 employee.password_hash = demo_password_hash()
             session.flush()
+        if session.scalar(select(Holiday.day).limit(1)) is None:
+            session.add_all(Holiday(day=day, name=name) for day, name in DEMO_HOLIDAYS)
 
 
-def init_db(engine: Engine, seed: bool = True) -> None:
+def init_db(engine: Engine, seed: bool = True, today: date | None = None) -> None:
     migrate(engine)
     if seed:
-        seed_demo(engine)
+        seed_demo(engine, today)

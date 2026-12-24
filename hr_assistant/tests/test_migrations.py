@@ -1,20 +1,21 @@
 """Schema migrations: fresh databases, upgrades of older databases, and downgrades."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import inspect, select, text
 
+from hr_assistant import ledger
 from hr_assistant.auth import AuthService
 from hr_assistant.db import (
-    DEMO_PASSWORD, Base, Employee, LeaveRequest, current_revision, init_db, make_engine,
+    DEMO_PASSWORD, Base, Employee, Holiday, LeaveRequest, LedgerEntry, current_revision, init_db, make_engine,
     make_session_factory, migration_connection, run_alembic,
 )
 from sqlalchemy.exc import IntegrityError
 
-HEAD = "0003"
+HEAD = "0004"
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ def test_pre_login_database_is_upgraded_and_keeps_its_data(engine):
     assert _schema_diff(engine) == []
     with make_session_factory(engine)() as s:
         priya = s.get(Employee, "E101")
-        assert (priya.leave_balance, priya.role, priya.manager_id) == (9, "employee", "E201")
+        assert (ledger.balance(s, "E101"), priya.role, priya.manager_id) == (9, "employee", "E201")
         request = s.scalars(select(LeaveRequest)).one()
         assert (request.start_date, request.reason, request.decided_by) == (date(2027, 1, 11),
                                                                            "Family wedding", None)
@@ -132,3 +133,50 @@ def test_downgrade_and_upgrade_keep_requests(engine):
         assert (request.reason, request.decided_by) == ("Family wedding", None)
     with engine.connect() as c:
         assert c.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
+
+
+def _balances_column(engine):
+    with engine.connect() as c:
+        return dict(c.exec_driver_sql("SELECT id, leave_balance FROM employees").fetchall())
+
+
+def test_0004_turns_stored_balances_into_opening_ledger_rows(engine):
+    _alembic(engine, "upgrade", "0003")
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO employees (id, name, email, leave_balance, is_fictional, role) "
+                       "VALUES ('E101', 'Priya (fictional)', 'priya.demo@example.invalid', 7, 1, 'employee')"))
+
+    _alembic(engine, "upgrade", "0004")
+
+    assert "leave_balance" not in {c["name"] for c in inspect(engine).get_columns("employees")}
+    with make_session_factory(engine)() as s:
+        row = s.scalars(select(LedgerEntry)).one()
+        year = datetime.now(timezone.utc).year  # SQLite's 'now' is UTC
+        assert (row.employee_id, row.entry_type, row.delta, row.year, row.note) == (
+            "E101", "opening", 7, year, f"Opening balance for {year}")
+        assert s.scalars(select(Holiday)).all() == []  # the demo calendar is seed data, not part of the schema
+
+
+def test_0004_downgrade_writes_ledger_sums_back(engine):
+    init_db(engine)
+    with make_session_factory(engine).begin() as s:
+        s.add(LedgerEntry(employee_id="E101", entry_type="leave", delta=-3, note="test leave"))
+
+    _alembic(engine, "downgrade", "0003")
+
+    assert _balances_column(engine) == {"E101": 9, "E102": 0, "E103": 5, "E201": 15, "E202": 10, "E301": 18}
+    assert not inspect(engine).has_table("leave_ledger") and not inspect(engine).has_table("holidays")
+    _alembic(engine, "upgrade", "head")
+    with make_session_factory(engine)() as s:
+        assert ledger.balance(s, "E101") == 9
+    assert _schema_diff(engine) == []
+
+
+def test_demo_seed_adds_opening_rows_and_holidays_once(engine):
+    init_db(engine)
+    init_db(engine)
+    with make_session_factory(engine)() as s:
+        assert ledger.balances(s) == {"E101": 12, "E102": 0, "E103": 5, "E201": 15, "E202": 10, "E301": 18}
+        assert len(s.scalars(select(LedgerEntry)).all()) == 6
+        assert s.get(Holiday, date(2026, 12, 25)).name == "Christmas Day"
+        assert len(s.scalars(select(Holiday)).all()) == 12

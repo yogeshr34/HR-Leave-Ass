@@ -96,7 +96,9 @@ def build_server(tools: LeaveTools):
     @mcp.tool(annotations=read_only)
     def preview_leave_request(employee_id: str, start_date: str, days: int, reason: str) -> dict:
         """[NO WRITE] Check a leave request against all rules and return a confirmation_token.
-        Show the returned message to the user and get their explicit approval before submitting."""
+        start_date must be a working day; days counts working days (weekends and public holidays
+        are not deducted). Show the returned message to the user and get their explicit approval
+        before submitting."""
         return tools.preview_leave_request(employee_id, start_date, days, reason)
 
     @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True})

@@ -184,6 +184,7 @@ textarea.input { height: auto; min-height: 44px; padding: 10px 12px; resize: non
 .main { min-width: 0; }
 .topbar { display: none; }
 .content { max-width: 1120px; margin: 0 auto; padding: 32px 36px 64px; display: grid; gap: 24px; }
+.view { display: contents; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .page-head p { margin-top: 4px; }
 .page-head h1:focus { box-shadow: none; }
@@ -346,5 +347,14 @@ dialog::backdrop { background: rgba(15, 23, 42, .45); }
   background: var(--neutral-soft); border: 1px dashed var(--border-strong); user-select: all;
   font: 600 20px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .06em; }
 @media (max-width: 900px) { .account-grid { grid-template-columns: 1fr; } }
+
+/* ---------- ledger & holidays ---------- */
+.delta { font-weight: 650; white-space: nowrap; }
+.delta-pos { color: var(--success); }
+.delta-neg { color: var(--danger); }
+.ledger-type { display: block; font-weight: 580; }
+.list-item.is-past { opacity: .55; }
+.form-row { display: grid; grid-template-columns: 180px 1fr auto; gap: 12px; align-items: end; }
+@media (max-width: 700px) { .form-row { grid-template-columns: 1fr; } }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

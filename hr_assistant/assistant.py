@@ -148,8 +148,12 @@ class HRAssistant:
                         balance = self.service.get_balance(actor_id, actor_id)
                 except LeaveError as error:
                     return _reply("rejected", error.message, error_code=error.code)
-                return _reply("ok", f"You have {balance.leave_balance} day(s) of annual leave available.",
-                              data_notice=DATA_NOTICE)
+                message = f"You have {balance.leave_balance} day(s) of annual leave available."
+                if balance.carry_over_days:
+                    expires = balance.carry_over_expires_on
+                    message = (message[:-1] + f", including {balance.carry_over_days} carried-over day(s) "
+                               f"to use for leave by {expires.day} {expires:%B %Y}.")
+                return _reply("ok", message, data_notice=DATA_NOTICE)
 
             if decision.intent == "request_leave":
                 return self._prepare_leave(actor_id, session, decision, model_text, trace)

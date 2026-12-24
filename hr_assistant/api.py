@@ -36,8 +36,9 @@ from .config import Settings
 from .db import DEMO_EMPLOYEES, DEMO_PASSWORD
 from .errors import LeaveError
 from .schemas import (
-    EMPLOYEE_ID_PATTERN, BalanceOut, ChatConfirmIn, ChatIn, DecisionIn, EmployeeOut, LeaveRequestIn,
-    LeaveRequestOut, LeaveSubmission, LoginIn, PasswordChangeIn, PreviewOut, QuestionIn, SubmitOut,
+    EMPLOYEE_ID_PATTERN, BalanceOut, ChatConfirmIn, ChatIn, DecisionIn, EmployeeOut, HolidayIn, HolidayOut,
+    LeaveRequestIn, LeaveRequestOut, LeaveSubmission, LeaveYearOut, LedgerEntryOut, LoginIn, PasswordChangeIn, PreviewOut,
+    QuestionIn, SubmitOut, YearEndOut,
 )
 
 WEB_DIR = FilePath(__file__).resolve().parent / "web"
@@ -188,6 +189,15 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
     def leave_balance(employee_id: Annotated[str, Path(pattern=EMPLOYEE_ID_PATTERN)], user: User, c: Deps):
         return c.service.get_balance(user.employee_id, employee_id)
 
+    @app.get("/me/ledger", response_model=list[LedgerEntryOut])
+    def my_ledger(user: User, c: Deps):
+        """Every change to your balance, newest first."""
+        return c.service.get_ledger(user.employee_id, user.employee_id)
+
+    @app.get("/employees/{employee_id}/ledger", response_model=list[LedgerEntryOut])
+    def employee_ledger(employee_id: Annotated[str, Path(pattern=EMPLOYEE_ID_PATTERN)], user: User, c: Deps):
+        return c.service.get_ledger(user.employee_id, employee_id)
+
     @app.get("/employees", response_model=list[EmployeeOut])
     def employees(user: User, c: Deps):
         return c.service.list_employees(user.employee_id)
@@ -222,6 +232,34 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
     @app.post("/leave-requests/{request_id}/cancel", response_model=LeaveRequestOut)
     def cancel(request_id: int, user: User, c: Deps):
         return c.service.cancel(user.employee_id, request_id)
+
+    # ---------- holidays & leave year ----------
+
+    @app.get("/holidays", response_model=list[HolidayOut])
+    def holidays(user: User, c: Deps, year: int | None = Query(default=None, ge=2000, le=2100)):
+        """Public holidays in ``year``, or from the start of this year onwards."""
+        return c.service.list_holidays(user.employee_id, year)
+
+    @app.post("/holidays", response_model=HolidayOut, status_code=status.HTTP_201_CREATED)
+    def add_holiday(body: HolidayIn, user: User, c: Deps):
+        """HR only. Refused for past dates and for weekdays inside active leave."""
+        return c.service.add_holiday(user.employee_id, body)
+
+    @app.delete("/holidays/{day}", status_code=status.HTTP_204_NO_CONTENT)
+    def remove_holiday(day: date, user: User, c: Deps) -> Response:
+        """HR only. Refused for past dates and for weekdays inside active leave."""
+        c.service.remove_holiday(user.employee_id, day)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/leave-years/current", response_model=LeaveYearOut)
+    def leave_year(user: User, c: Deps):
+        """HR only: the leave year balances belong to, and whether it can be closed yet."""
+        return c.service.leave_year_status(user.employee_id)
+
+    @app.post("/leave-years/{year}/close", response_model=YearEndOut)
+    def close_year(year: Annotated[int, Path(ge=2000, le=2100)], user: User, c: Deps):
+        """HR only: close an ended leave year (carry over up to 5 days, add the new allowance)."""
+        return c.service.close_year(user.employee_id, year)
 
     # ---------- assistant ----------
 

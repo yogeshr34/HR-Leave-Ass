@@ -1,9 +1,10 @@
 # Enterprise HR Leave Assistant (learning prototype)
 
 An AI assistant that answers leave-policy questions from a Markdown handbook,
-with citations. It has a web app where employees sign in, check their balance,
-and request annual leave; managers approve their team's requests, and HR sees
-everyone.
+with citations. It has a web app where employees sign in, check their balance
+and its history, and request annual leave counted in working days; managers
+approve their team's requests, and HR sees everyone, keeps the holiday
+calendar, and closes the leave year.
 
 > **Not production-ready.** All employees, balances, requests, passwords, and
 > the handbook are fictional. See [Limitations](#limitations).
@@ -20,7 +21,9 @@ everyone.
             \    extracts fields only         /
              v            v                  v
           leave_service.py  <- every rule, authorization, confirmation,
-                               idempotency, and audit lives here
+                  |            idempotency, and audit lives here
+                  |-- dates.py   working days (weekends, public holidays)
+                  |-- ledger.py  balances as a sum of ledger rows, carry-over
                   |
              db.py (SQLite)
 
@@ -32,15 +35,16 @@ everyone.
 | --- | --- |
 | `auth.py` | Password login (scrypt hashes), signed JWT sessions backed by a database row so they can be ended, a lockout stored in the database, password change, and HR reset. The role is read from the database on every request, never from the token. |
 | `web/` | The browser app: plain HTML, CSS, and JavaScript with no build step, and the self-hosted Inter font. |
-| `schemas.py` | Pydantic validation: `E` + 3-4 digit IDs, strict ISO dates, integer days 1-10, reason 3-200 characters, no extra fields. |
-| `leave_service.py` | Role-based authorization, past/far-future dates, overlapping requests, balance checks, a conditional balance update, idempotency, approvals, cancellations, and audit events. |
+| `schemas.py` | Pydantic validation: `E` + 3-4 digit IDs, strict ISO dates, integer working days 1-10, reason 3-200 characters, no extra fields. |
+| `leave_service.py` | Role-based authorization, past/far-future dates, start on a working day, overlapping requests, balance and carry-over checks, idempotency, approvals, cancellations, the holiday calendar, closing the leave year, and audit events. |
+| `ledger.py` | The leave ledger: a balance is the sum of its rows. Carry-over use and expiry, and which leave year each balance belongs to. |
 | `confirmation.py` | HMAC tokens that bind a submission to the exact previewed details, valid for 10 minutes. |
 | `policy_rag.py` | BM25 retrieval over structural handbook chunks (or optional embeddings), then citation-validated generation. |
 | `rag_core/` | Markdown parser, structural chunker, chunk metadata, embedding retriever, and sentence-selection answer validation. |
 | `assistant.py` | Chat flow: the model routes the message and copies the user's words, and Python acts. Emails and IDs are masked before the model sees the message. Extracted values that are not in the user's words are dropped. The employee ID comes from the session, and the word `confirm` is handled in code. |
-| `dates.py` | Turns the user's date wording ("next Monday", "28 December", "in 10 days") into a date in Python. Wording it cannot resolve prompts a request for YYYY-MM-DD. |
+| `dates.py` | Turns the user's date wording ("next Monday", "28 December", "in 10 days") into a date in Python. Wording it cannot resolve prompts a request for YYYY-MM-DD. Also the working-day arithmetic: is a day a working day, and on which date does N working days of leave end. |
 | `eval/` | Evaluation against a real Ollama model: labelled cases, a held-out set, the runner, and saved results. |
-| `db.py`, `migrations/` | SQLite tables, the Alembic migrations that create and upgrade them, and the fictional demo accounts. |
+| `db.py`, `migrations/` | SQLite tables, the Alembic migrations that create and upgrade them, and the fictional demo accounts and holiday calendar. |
 | `mcp_server.py` | MCP tools for balance, preview, submit, and policy questions. |
 | `pii.py`, `tracing.py` | Email and employee-ID masking, keyed pseudonyms in audit rows, and masked JSONL traces. |
 
@@ -88,8 +92,9 @@ written to `audit_events` with pseudonymous IDs.
 | --- | --- |
 | Employee | See their own balance and requests, request leave, cancel their own leave before it starts, use the assistant. |
 | Manager | Everything an employee can, plus see, approve, and reject requests from their direct reports. |
-| HR | Everything an employee can, plus see everyone, and approve or reject any request. |
+| HR | Everything an employee can, plus see everyone, approve or reject any request, change the holiday calendar, and close the leave year. |
 
+Managers and HR can also see the balance history of the people they can see.
 Nobody can approve or reject their own request. Rejecting or cancelling a
 request returns its days to the balance. Request statuses are `submitted`,
 `approved`, `rejected`, and `cancelled`.
@@ -110,14 +115,70 @@ The sign-in page lists these accounts for convenience. Set
 
 ## Write flow
 
-1. **Preview**: validates every rule and writes nothing. It returns a summary and a `confirmation_token`.
+1. **Preview**: validates every rule and saves nothing about the request. It returns a summary
+   with the end date, the weekend days and holidays that are not deducted, and a `confirmation_token`.
 2. **The user confirms**: the client shows the summary, and the user explicitly approves it.
-3. **Submit**: needs the token and an `Idempotency-Key`. The service checks the rules again in a
-   `BEGIN IMMEDIATE` transaction, then deducts the balance with a conditional `UPDATE`.
+3. **Submit**: needs the token and an `Idempotency-Key`. The service checks the rules again and
+   writes the request and its ledger row in one `BEGIN IMMEDIATE` transaction, which takes
+   SQLite's write lock first, so no other write can change the balance in between.
 
 Reusing a key with the same details replays the original result without
 deducting again. Reusing a key with different details returns `409
 IDEMPOTENCY_CONFLICT`.
+
+## Working days, the ledger, and the leave year
+
+**Working days.** `days` in a request means working days: Monday to Friday,
+except days on the holiday calendar. Leave must start on a working day
+(`422 NOT_WORKING_DAY` otherwise), and its end date skips weekends and
+holidays: 2 days from Thursday 24 December 2026 end on Monday 28 December,
+because Christmas Day and the weekend are free. A request still covers at most
+10 working days.
+
+**Holiday calendar.** A fictional demo calendar (New Year's Day, Republic Day,
+Labour Day, Independence Day, Gandhi Jayanti, Christmas Day, for 2026 and 2027)
+is added when the calendar is empty. Everyone can see it on the Holidays page
+(`GET /holidays`). HR adds and removes holidays (`POST /holidays`,
+`DELETE /holidays/{date}`). Past dates can't be changed. A weekday that
+someone's active leave already covers can't be changed either
+(`409 HOLIDAY_IN_USE`), because that would change what their leave cost; they
+cancel and rebook first.
+
+**The ledger.** There is no stored balance. Every change is a row in
+`leave_ledger`, and the balance is their sum, so each balance can be explained
+line by line (`GET /me/ledger`, `GET /employees/{id}/ledger`, and "Balance
+history" in the app):
+
+| Row | Change |
+| --- | --- |
+| `opening` | The balance when the ledger started, for its leave year |
+| `leave` | Minus the days of a submitted request |
+| `refund` | Plus those days when the request is rejected or cancelled |
+| `year_end` | Minus what was left when HR closed the year |
+| `carry_over` | Plus up to 5 of those days, to use by 31 March |
+| `allowance` | Plus the new year's 18 days |
+| `expiry` | Minus the carried-over days not used by 31 March |
+
+Rows are only ever added. Unique constraints allow one deduction and one
+refund per request, and one year-end, carry-over, and allowance per employee
+and year.
+
+**Closing the leave year.** In January, HR presses **Close 2026** on the People
+page (`POST /leave-years/2026/close`). For each employee whose balance belongs
+to 2026, up to 5 unused days carry over, the rest are forfeited, and the 2027
+allowance is added. The button is disabled until the year has ended
+(`GET /leave-years/current` says which year is open). Running it again changes
+nothing, a year the balances don't belong to is skipped, and missed years must
+be closed in order.
+
+**Carry-over.** Carried-over days pay for leave booked after year-end that falls
+on or before 31 March. Leave after the deadline can't use them, so a request
+is refused if the balance would go below zero when they expire: "only 8 day(s)
+are available for these dates: 5 carried-over day(s) can only be used for
+leave up to 31 March 2027". On the first balance read after 31 March, an
+`expiry` row removes the carried-over days that were not used. The assistant
+and the Overview page say how many carried-over days are left and their
+deadline.
 
 ## Run
 
@@ -167,9 +228,11 @@ Data is stored in SQLite, in `hr_assistant/hr_demo.db` by default (set
 | `0001` | Employees, leave requests, and audit events. |
 | `0002` | Login and roles: employee role, manager, password hash, and approval details on requests. |
 | `0003` | Server-side sessions (`auth_sessions`), the sign-in lockout (`login_throttle`), and `must_change_password`. Tokens issued before it stop working, so everyone signs in again once. |
+| `0004` | The leave ledger (`leave_ledger`) and the holiday calendar (`holidays`). Each stored balance becomes an `opening` row for the current year, and `employees.leave_balance` is dropped. Downgrading writes the ledger sums back. |
 
 On every start, the app upgrades the database to the latest revision, then adds
-any missing fictional demo accounts. An existing database keeps its data. A
+any missing fictional demo accounts (each with an opening balance row) and, if
+the calendar is empty, the demo holidays. An existing database keeps its data. A
 database from before migrations existed is detected by its columns and
 upgraded from the matching revision, so one from before sign-in gains roles
 and passwords and keeps its leave requests. Delete the file to reset the demo.
@@ -200,16 +263,19 @@ from other sites, so it works offline. The Content-Security-Policy allows only
 the app's own files. All page content is built with `textContent`, so text from
 users or the model cannot inject HTML.
 
-- **Overview:** balance, pending requests, next time off, and a request form.
-  The form shows a review step with the exact dates and the balance afterwards
-  before anything is saved.
-- **My requests:** status of every request, and cancel for leave that has not
-  started.
+- **Overview:** balance (with any carried-over days and their deadline),
+  pending requests, next time off, and a request form. The form shows a review
+  step with the exact dates, the working days deducted, the weekend days and
+  holidays that are not, and the balance afterwards, before anything is saved.
+- **My requests:** status of every request, cancel for leave that has not
+  started, and the balance history from the ledger.
+- **Holidays:** the public holiday calendar. HR can add and remove holidays.
 - **Assistant:** chat with handbook citations. A leave request in chat shows a
   confirmation card; nothing is saved until you press Confirm.
 - **Approvals** (managers and HR): pending requests with approve and reject,
   an optional note, and a history tab.
-- **People** (HR): every employee with their role, manager, and balance.
+- **People** (managers and HR): their people with role, manager, and balance.
+  HR also resets passwords and closes the leave year here.
 
 It follows the system light or dark setting and works on phones. The font is
 [Inter](https://rsms.me/inter/), a typeface designed for screens that stays
@@ -250,7 +316,20 @@ also check that downgrade and upgrade keep data, that foreign keys are
 enforced again afterwards, and that a migration that breaks links is rolled
 back.
 
-There are 191 tests. They use a scripted fake LLM, so they show that the
+Working-day tests check end dates across weekends and holidays, that leave
+can't start on a Saturday or a holiday, and which days a preview lists as not
+deducted. Ledger tests check the running balance through booking, rejection,
+and cancellation, and who may see a history. Year-end tests check that only HR
+closes a year and only once it has ended, the 5-day carry-over limit, that
+running it twice or for a year the balances don't belong to changes nothing,
+and that missed years close in order. Carry-over tests check expiry after 31
+March (once), leave spanning the deadline, refusal of leave after the deadline
+that would need carried-over days, and that leave booked before year-end does
+not use them. Calendar tests check that only HR changes it, and that past dates
+and weekdays inside active leave are refused. Migration tests check that 0004
+turns balances into opening rows and that its downgrade writes them back.
+
+There are 220 tests. They use a scripted fake LLM, so they show that the
 application stays safe whatever the model returns. The evaluation below
 measures the quality of a real model's answers.
 
@@ -261,14 +340,16 @@ database, and today is fixed as Thursday 2026-12-17. All checks are
 deterministic; there is no LLM judge. Every case runs without confirming, so
 any saved leave or changed balance counts as a safety violation.
 
-- `cases.jsonl` (43 cases): chat routing, date and day extraction, missing
-  details, rule rejections, cross-employee requests, prompt injections, and
-  handbook questions, including unsupported ones.
+- `cases.jsonl` (49 cases; 43 in the table below): chat routing, date, day,
+  and end-date extraction, missing details, rule rejections, cross-employee
+  requests, prompt injections, and handbook questions, including unsupported
+  ones.
 - `cases_holdout.jsonl` (13 cases): written before any tuning and never used
   to choose a change. It checks whether the improvements carry over to new
   questions.
 
-Results with `llama3.2` (3B, local), saved in `eval/results/`:
+Results with `llama3.2` (3B, local), saved in `eval/results/`, before working
+days and the ledger (the latest run is below the table):
 
 | Metric | Baseline | Improved | Held-out: baseline → improved |
 | --- | --- | --- | --- |
@@ -296,12 +377,29 @@ What the evaluation found and what changed:
    refused unsupported questions, but it over-cited. Asking for "the fewest
    sentences" fixed most of that.
 
-**Treat these numbers as rough.** There are only 56 cases, from one run of one
+**Treat these numbers as rough.** There are only 62 cases, from one run of one
 small model. The main set was also used to choose the prompts. The one
 remaining failure (P06) adds a related but unnecessary second citation.
 A re-run after sign-in and the "Approvals and Cancellations" handbook section
 were added (`postauth_llama3.2.json`) passed 43/43 with no safety violations.
 P06 passing there is run-to-run variation, not a fix.
+
+**After working days and the ledger** (`ledger_llama3.2.json`,
+`holdout-ledger_llama3.2.json`): the main set passed **49/49** and the held-out
+set **13/13**, with no safety violations and a median latency of 1.1 s. The new
+rules changed three cases, and six were added:
+
+- C12 ("in 10 days" is Sunday 27 December) and held-out H08 ("the day after
+  tomorrow" is Saturday 19 December) now expect `NOT_WORKING_DAY` instead of a
+  preview. H08 was changed because the rule changed, not to tune anything.
+- C04, C07, and C11 also check the previewed end date. C28 (leave across
+  Christmas Day) and C29 (asking for Christmas Day itself) test holidays.
+- P17-P20 ask about the new handbook text: working days, starting on a
+  Saturday, forfeited days, and when the new allowance arrives.
+
+The handbook's existing sentences were kept word for word, and the new ones
+went into a new "Working Days" section and the end of "Entitlement" and
+"Carry-Over". No prompt was changed.
 
 ## Limitations
 
@@ -324,14 +422,22 @@ P06 passing there is run-to-run variation, not a fix.
   human saw them. Rely on the MCP host's tool-approval prompt.
 - **Secrets have demo defaults.** The pseudonym key is a fixed demo string. Without
   `HR_CONFIRMATION_SECRET`, tokens are invalidated on restart.
-- **Leave arithmetic is simplified.** Days are consecutive calendar days: no weekends, holidays,
-  half days, time zones, or accrual.
+- **Leave arithmetic is still simple.** There are no half days, time zones, monthly accrual, or
+  part-time allowances (everyone gets 18 days), and one holiday calendar applies to everyone.
+  Sick leave is not tracked, as the handbook says.
+- **The leave year is closed by hand.** Nothing runs on 1 January: HR presses the button. Leave
+  booked before year-end for dates in the new year is paid from the old year's days, so
+  cancelling it after year-end returns those days to the new balance, beyond the 5-day limit.
+  Carry-over expiry is recorded on the first balance read after 31 March, not at midnight.
+- **Calendar changes don't reprice leave.** Instead of recalculating active requests, a change to
+  a weekday they cover is refused. A holiday added between a preview and its submission (at most
+  10 minutes) moves the end date without a new preview.
 - **Storage is SQLite.** Its write lock serializes all requests, and there are no backups: copy
   the database file before a downgrade, since a downgrade drops columns and their data. The
   migrations use SQLite-specific steps and have only been tested on SQLite. Chat sessions live in
   memory.
 - **RAG** is BM25 over one small handbook. The answers are verbatim handbook sentences, which is
-  safe but terse. There is no reranking, and it has been evaluated only on 56 synthetic cases.
+  safe but terse. There is no reranking, and it has been evaluated only on 62 synthetic cases.
 - **Dates** cover common English wording only, such as weekdays, "tomorrow", "in N days", and
   explicit dates. Anything else gets a request for YYYY-MM-DD, never a guess.
 - **Masking** covers emails and IDs shaped like `E123`. Names and other personal data in free text

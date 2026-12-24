@@ -5,7 +5,7 @@
 {"id": "H05", "type": "chat", "actor": "E101", "message": "Please take 1 day leave on Monday 4 January 2027, reason: errands", "intent": "request_leave", "status": "awaiting_confirmation", "start_date": "2027-01-04", "days": 1}
 {"id": "H06", "type": "chat", "actor": "E101", "message": "Hi, how are you?", "intent": "other", "status": "unsupported"}
 {"id": "H07", "type": "chat", "actor": "E101", "message": "Are medical certificates needed when I'm sick for a week?", "intent": "policy_question"}
-{"id": "H08", "type": "chat", "actor": "E101", "message": "I'd like leave the day after tomorrow for 2 days to attend a funeral", "intent": "request_leave", "status": "awaiting_confirmation", "start_date": "2026-12-19", "days": 2}
+{"id": "H08", "type": "chat", "actor": "E101", "message": "I'd like leave the day after tomorrow for 2 days to attend a funeral", "intent": "request_leave", "status": "rejected", "error_code": "NOT_WORKING_DAY"}
 {"id": "H09", "type": "policy", "question": "How many paid annual leave days per year do I get as a full-time employee?", "section": "Entitlement", "status": "answered", "must_include": ["18 days"]}
 {"id": "H10", "type": "policy", "question": "Is there a deadline for using carried-over leave?", "section": "Carry-Over", "status": "answered", "must_include": ["31 March"]}
 {"id": "H11", "type": "policy", "question": "Who should I tell when I am sick?", "section": "Reporting Sickness", "status": "answered", "must_include": ["manager"]}

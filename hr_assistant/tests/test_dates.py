@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from hr_assistant.dates import resolve_date
+from hr_assistant.dates import is_working_day, leave_end_date, resolve_date, working_days_between
 
 THURSDAY = date(2026, 12, 17)
 
@@ -35,3 +35,30 @@ def test_resolves(text, expected):
 @pytest.mark.parametrize("text", [None, "", "next month", "soon", "2027-02-30", "31 February", "sometime"])
 def test_unresolvable_returns_none(text):
     assert resolve_date(text, THURSDAY) is None
+
+
+# ---------- working days ----------
+
+CHRISTMAS = {date(2026, 12, 25)}
+
+
+@pytest.mark.parametrize("start, days, holidays, end", [
+    (THURSDAY, 1, set(), THURSDAY),
+    (THURSDAY, 2, set(), date(2026, 12, 18)),             # Thu, Fri
+    (THURSDAY, 3, set(), date(2026, 12, 21)),             # Thu, Fri, (weekend), Mon
+    (date(2026, 12, 24), 2, CHRISTMAS, date(2026, 12, 28)),  # Thu, (Christmas, weekend), Mon
+    (date(2026, 12, 21), 10, CHRISTMAS, date(2027, 1, 4)),   # two weeks, plus a day for the holiday
+])
+def test_leave_end_date_skips_weekends_and_holidays(start, days, holidays, end):
+    assert leave_end_date(start, days, holidays) == end
+    assert working_days_between(start, end, holidays) == days
+
+
+def test_working_day_helpers():
+    assert is_working_day(THURSDAY, set())
+    assert not is_working_day(date(2026, 12, 19), set())     # Saturday
+    assert not is_working_day(date(2026, 12, 25), CHRISTMAS)
+    assert working_days_between(date(2026, 12, 19), date(2026, 12, 20), set()) == 0
+    assert working_days_between(THURSDAY, date(2026, 12, 16), set()) == 0  # end before start
+    with pytest.raises(ValueError):
+        leave_end_date(THURSDAY, 0, set())
