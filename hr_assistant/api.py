@@ -28,6 +28,8 @@ from typing import Annotated, Any, Callable, Literal
 from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
 
 from . import DATA_NOTICE
 from .app_factory import Components, build_components
@@ -55,8 +57,12 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
                show_demo_accounts: bool = True) -> FastAPI:
     kwargs = {"clock": clock} if clock else {}
     components = build_components(settings, llm_client=llm_client, today=today, **kwargs)
+    # The interactive API docs list every endpoint; production serves them only when asked to.
+    docs = not components.settings.is_production or os.getenv("HR_API_DOCS", "").lower() == "true"
     app = FastAPI(title="Enterprise HR Leave Assistant (learning prototype)", version="0.2",
-                  description=DATA_NOTICE + " Not production-ready.")
+                  description=DATA_NOTICE + " Not production-ready.",
+                  docs_url="/docs" if docs else None, redoc_url="/redoc" if docs else None,
+                  openapi_url="/openapi.json" if docs else None)
     app.state.components = components
 
     @app.middleware("http")
@@ -69,7 +75,16 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
             response.headers["Content-Security-Policy"] = CSP
         if not request.url.path.startswith("/static"):
             response.headers["Cache-Control"] = "no-store"
+        if components.settings.cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
+
+    @app.middleware("http")
+    async def retention(request: Request, call_next):
+        # Cheap check; the clean-up itself runs at most every few hours.
+        if components.maintenance is not None:
+            await run_in_threadpool(components.maintenance.maybe_run)
+        return await call_next(request)
 
     @app.exception_handler(LeaveError)
     async def leave_error_handler(_request: Request, error: LeaveError):
@@ -119,20 +134,35 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
         return FileResponse(WEB_DIR / "index.html")
 
     @app.get("/health")
-    def health() -> dict:
-        return {"status": "ok", "data_notice": DATA_NOTICE}
+    def health(c: Deps):
+        """For load balancers and Docker: the app is up and its database answers. The model is not checked."""
+        try:
+            with c.engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except Exception:
+            return JSONResponse(status_code=503, content={"status": "unavailable", "database": "error"})
+        return {"status": "ok", "database": "ok", "data_notice": DATA_NOTICE}
 
     # ---------- authentication ----------
 
     @app.get("/auth/demo-accounts")
-    def demo_accounts() -> dict:
+    def demo_accounts(c: Deps) -> dict:
         """Fictional demo logins shown on the sign-in page. Disable for any real use."""
-        if not show_demo_accounts:
+        if not (show_demo_accounts and c.settings.demo_accounts):
             raise LeaveError("NOT_FOUND", "Not available.", 404)
         return {"password": DEMO_PASSWORD, "accounts": [
             {"employee_id": i, "name": n, "role": r} for i, n, _e, _b, r, _m in DEMO_EMPLOYEES]}
 
-    @app.post("/auth/login")
+    def limit_sign_ins(request: Request, c: Deps) -> None:
+        """Cap sign-in attempts per client address, across every account."""
+        address = request.client.host if request.client else "unknown"
+        if c.login_limiter and (wait := c.login_limiter.hit(address)):
+            raise LeaveError("RATE_LIMITED", f"Too many sign-in attempts from your network. "
+                             f"Try again in {wait} seconds.", 429)
+
+    SignInLimit = Depends(limit_sign_ins)
+
+    @app.post("/auth/login", dependencies=[SignInLimit])
     def login(body: LoginIn, response: Response, c: Deps) -> dict:
         principal = c.auth.authenticate(body.username, body.password)
         cookie = {"max_age": c.auth.ttl_s, "secure": c.settings.cookie_secure, "samesite": "strict", "path": "/"}
@@ -140,7 +170,7 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
         response.set_cookie(CSRF_COOKIE, secrets.token_urlsafe(32), httponly=False, **cookie)
         return {"user": principal.to_dict(), "session_ttl_s": c.auth.ttl_s}
 
-    @app.post("/auth/token")
+    @app.post("/auth/token", dependencies=[SignInLimit])
     def token(body: LoginIn, c: Deps) -> dict:
         """For API clients: exchange credentials for a bearer token."""
         principal = c.auth.authenticate(body.username, body.password)

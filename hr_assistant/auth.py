@@ -331,6 +331,57 @@ class AuthService:
             raise error
         return temporary
 
+    # ---------- operator commands (python -m hr_assistant.admin) ----------
+
+    def create_account(self, employee_id: str, name: str, email: str, role: str,
+                       manager_id: str | None, opening_balance: int, year: int) -> str:
+        """Add a real (non-demo) employee with a temporary password they must change."""
+        from .db import ROLES, LedgerEntry  # local import keeps auth's dependencies small
+        employee_id, email = employee_id.strip().upper(), email.strip().lower()
+        if role not in ROLES:
+            raise LeaveError("VALIDATION_ERROR", f"Role must be one of {', '.join(ROLES)}.", 400)
+        temporary = new_temporary_password()
+        new_hash = hash_password(temporary)
+        with self._sessions.begin() as session:
+            if session.get(Employee, employee_id) is not None:
+                raise LeaveError("EMPLOYEE_EXISTS", f"{employee_id} already exists.", 409)
+            if session.scalar(select(Employee.id).where(func.lower(Employee.email) == email)):
+                raise LeaveError("EMPLOYEE_EXISTS", "That email is already used.", 409)
+            if manager_id and session.get(Employee, manager_id.upper()) is None:
+                raise LeaveError("NOT_FOUND", f"No manager with ID {manager_id.upper()}.", 404)
+            session.add(Employee(id=employee_id, name=name.strip(), email=email, role=role,
+                                 manager_id=manager_id.upper() if manager_id else None,
+                                 password_hash=new_hash, must_change_password=True, is_fictional=False))
+            session.flush()
+            session.add(LedgerEntry(employee_id=employee_id, entry_type="opening", delta=opening_balance,
+                                    year=year, note=f"Opening balance for {year}"))
+            self._audit(session, "admin.create_account", "success", subject_id=employee_id,
+                        detail={"role": role, "via": "cli"})
+        return temporary
+
+    def operator_reset_password(self, employee_id: str) -> str:
+        """Reset any password from the server console, e.g. when no HR account can sign in."""
+        temporary = new_temporary_password()
+        new_hash = hash_password(temporary)
+        with self._sessions.begin() as session:
+            target = session.get(Employee, employee_id.strip().upper())
+            if target is None:
+                raise LeaveError("NOT_FOUND", "No employee with that ID.", 404)
+            target.password_hash, target.must_change_password = new_hash, True
+            ended = self._end_sessions(session, target.id)
+            session.execute(delete(LoginThrottle).where(LoginThrottle.key_hash == self._throttle_key(target.id, "")))
+            self._audit(session, "auth.password_reset", "success", subject_id=target.id,
+                        detail={"sessions_ended": ended, "via": "cli"})
+        return temporary
+
+    def accounts_with_demo_password(self) -> list[str]:
+        """Demo account IDs whose password is still the published demo password."""
+        from .db import DEMO_EMPLOYEES
+        with self._sessions() as session:
+            rows = session.execute(select(Employee.id, Employee.password_hash).where(
+                Employee.id.in_([row[0] for row in DEMO_EMPLOYEES]))).all()
+        return [i for i, stored in rows if stored and verify_password(DEMO_PASSWORD, stored)]
+
     # ---------- audit ----------
 
     def _audit(self, session: Session, event_type: str, outcome: str, *, actor_id: str | None = None,

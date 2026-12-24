@@ -15,6 +15,26 @@ All code and documentation are in [hr_assistant/](hr_assistant/). See
 [hr_assistant/README.md](hr_assistant/README.md) for the architecture, the
 write flow, and the limitations.
 
+## Screenshots
+
+All names, balances, and requests are fictional demo data.
+
+![Assistant: a leave request given over two messages, then a confirmation card](docs/screenshots/assistant.png)
+*Assistant (employee). The request is given over two messages, and nothing is
+saved until **Confirm and submit** is pressed. The handbook answer above it
+cites its source.*
+
+| | |
+| --- | --- |
+| ![Review step before submitting a request](docs/screenshots/review.png) | ![Manager approvals queue](docs/screenshots/approvals.png) |
+| **Review step:** the exact dates, the working days deducted, and the balance afterwards. | **Approvals (manager):** requests from direct reports, with approve and reject. |
+| ![HR people page with the leave-year card](docs/screenshots/people.png) | ![Public holiday calendar managed by HR](docs/screenshots/holidays.png) |
+| **People (HR):** balances from the ledger, password resets, and closing the leave year. | **Holidays (HR):** the calendar that working days are counted against. |
+
+<img src="docs/screenshots/phone-dark.png" alt="The assistant on a phone in dark mode" width="260">
+
+*It follows the system dark mode and works on phones.*
+
 ## Setup
 
 You need Python 3.10 or newer. Policy answers and chat also need a local

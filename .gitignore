@@ -17,5 +17,6 @@ __pycache__/
 *.db-shm
 *.db-journal
 
-# HR assistant runtime traces (masked, but still local runtime output)
+# HR assistant runtime traces (masked, but still local runtime output) and backups
 hr_assistant/logs/
+hr_assistant/backups/

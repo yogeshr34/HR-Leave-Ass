@@ -6,8 +6,9 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .pii import mask_value
 
@@ -15,13 +16,15 @@ logger = logging.getLogger("hr_assistant")
 
 
 class Trace:
-    def __init__(self, name: str, attrs: dict[str, Any]):
+    def __init__(self, name: str, attrs: dict[str, Any], started: float | None = None):
         self.trace_id = uuid.uuid4().hex
         self.name = name
         self.attrs = dict(attrs)
         self.spans: list[dict[str, Any]] = []
         self.status = "ok"
         self.error: str | None = None
+        self.started_at = datetime.fromtimestamp(time.time() if started is None else started,
+                                                 timezone.utc).isoformat(timespec="seconds")
         self._start = time.perf_counter()
 
     def set(self, **attrs: Any) -> None:
@@ -42,7 +45,7 @@ class Trace:
 
     def to_dict(self) -> dict[str, Any]:
         return mask_value({
-            "trace_id": self.trace_id, "name": self.name, "status": self.status,
+            "trace_id": self.trace_id, "started_at": self.started_at, "name": self.name, "status": self.status,
             "error": self.error, "attrs": self.attrs, "spans": self.spans,
             "duration_ms": round((time.perf_counter() - self._start) * 1000, 2),
         })
@@ -51,15 +54,16 @@ class Trace:
 class Tracer:
     """Write one masked JSON line per trace. ``path=None`` keeps traces in memory only."""
 
-    def __init__(self, path: Path | None = None, keep_last: int = 50):
+    def __init__(self, path: Path | None = None, keep_last: int = 50, now: Callable[[], float] = time.time):
         self.path = Path(path) if path else None
         self.recent: list[dict[str, Any]] = []
         self._keep_last = keep_last
+        self._now = now
         self._lock = threading.Lock()
 
     @contextmanager
     def trace(self, name: str, **attrs: Any) -> Iterator[Trace]:
-        trace = Trace(name, attrs)
+        trace = Trace(name, attrs, started=self._now())
         try:
             yield trace
         except Exception as error:
@@ -79,3 +83,26 @@ class Tracer:
                         handle.write(line + "\n")
                 except OSError as error:  # tracing must never break a request
                     logger.warning("Could not write trace: %s", error)
+
+    def prune(self, cutoff: float) -> int:
+        """Delete traces that started before ``cutoff`` (Unix seconds). Returns how many."""
+        if not self.path or not self.path.exists():
+            return 0
+        with self._lock:
+            kept, deleted = [], 0
+            for line in self.path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    started = datetime.fromisoformat(json.loads(line)["started_at"]).timestamp()
+                except (ValueError, KeyError, TypeError):
+                    started = 0.0  # unreadable, or written before traces had a time: treat as old
+                if started >= cutoff:
+                    kept.append(line)
+                else:
+                    deleted += 1
+            if deleted:
+                temporary = self.path.with_suffix(".tmp")
+                temporary.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+                temporary.replace(self.path)
+            return deleted

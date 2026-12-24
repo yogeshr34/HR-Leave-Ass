@@ -50,6 +50,7 @@ calendar, and closes the leave year.
 | `db.py`, `migrations/` | SQLite tables, the Alembic migrations that create and upgrade them, and the fictional demo accounts and holiday calendar. |
 | `mcp_server.py` | MCP tools for balance, preview, submit, and policy questions. |
 | `pii.py`, `tracing.py` | Email and employee-ID masking, keyed pseudonyms in audit rows, and masked JSONL traces. |
+| `operations.py`, `backup.py`, `admin.py` | Running it for others: the per-IP sign-in limit, deleting old traces and chats, online database backups, and server commands to create accounts and reset passwords. See [deploy/README.md](../deploy/README.md). |
 
 ## Sign-in and roles
 
@@ -268,9 +269,13 @@ Settings are environment variables: `HR_DATABASE_URL`, `HR_HANDBOOK_PATH`,
 `HR_TRACE_PATH`, `HR_CHAT_STATE_PATH`, `OLLAMA_MODEL`, `HR_OLLAMA_TIMEOUT_S`, `HR_RETRIEVAL_TOP_K`,
 `HR_CONFIRMATION_SECRET`, `HR_CONFIRMATION_TTL_S`, `HR_PSEUDONYM_SECRET`,
 `HR_JWT_SECRET` (at least 32 bytes), `HR_SESSION_TTL_S`, `HR_COOKIE_SECURE`
-(set to `true` behind HTTPS), `HR_SHOW_DEMO_ACCOUNTS`, and `HR_MCP_ACTOR_ID`.
+(set to `true` behind HTTPS), `HR_SHOW_DEMO_ACCOUNTS`, `HR_MCP_ACTOR_ID`,
+`HR_ENV`, `HR_DEMO_ACCOUNTS`, `HR_RETENTION_DAYS`, `HR_LOGIN_IP_LIMIT`,
+`HR_LOGIN_IP_WINDOW_S`, `HR_BACKUP_DIR`, `HR_BACKUP_KEEP`, and `HR_API_DOCS`.
 Without `HR_JWT_SECRET`, a random key is used, so everyone is signed out on
-restart.
+restart. With `HR_ENV=production` the app refuses to start until the three
+secrets are real and `HR_COOKIE_SECURE=true`; see
+[deploy/README.md](../deploy/README.md).
 
 ## Database and migrations
 
@@ -394,7 +399,15 @@ request, cancelling a half-collected one, the `/chat/state` endpoint, another
 employee being refused a session, masked checkpoints, and a waiting
 confirmation surviving a restart with the SQLite checkpointer.
 
-There are 237 tests. They use a scripted fake LLM, so they show that the
+Operations tests check that production mode refuses demo secrets and plain
+HTTP cookies, that it refuses demo accounts with the published password
+unless it is a public demo, that accounts created on the server must change
+their temporary password, and that the per-IP limit counts attempts across
+accounts. They also check that old traces and chat sessions are deleted (also
+after a restart) while recent ones stay, and that backups copy both databases
+and keep only the newest.
+
+There are 257 tests. They use a scripted fake LLM, so they show that the
 application stays safe whatever the model returns. The evaluation below
 measures the quality of a real model's answers.
 
@@ -489,9 +502,10 @@ fix in view, so they are not a held-out test.
   (`HR_SHOW_DEMO_ACCOUNTS=false`) and have HR reset every password before any real use. There is
   no multi-factor authentication, no self-service "forgot password" by email, and no check
   against lists of breached passwords.
-- **Lockout is per account only.** Someone trying one password against many accounts is not
-  slowed down: there is no rate limit by IP address. Lockout can also be used to block a user on
-  purpose for 5 minutes at a time.
+- **Sign-in limits are simple.** Besides the per-account lockout, each IP address gets 20
+  attempts per 5 minutes across all accounts, kept in memory (so it resets on restart). Many
+  addresses together are not stopped, and the lockout can be used to block a user on purpose for
+  5 minutes at a time.
 - **Sessions are checked against the database on every request.** That is what makes sign-out
   immediate, but it costs one extra lookup per request. Sessions are not listed by device, and
   "sign out everywhere" is all or nothing.
@@ -501,8 +515,9 @@ fix in view, so they are not a held-out test.
   HR can approve anyone's request except their own.
 - **Confirmation over MCP** proves the details were previewed and not changed. It cannot prove a
   human saw them. Rely on the MCP host's tool-approval prompt.
-- **Secrets have demo defaults.** The pseudonym key is a fixed demo string. Without
-  `HR_CONFIRMATION_SECRET`, tokens are invalidated on restart.
+- **Secrets have demo defaults in development.** The pseudonym key is a fixed demo string, and
+  without `HR_CONFIRMATION_SECRET` tokens are invalidated on restart. `HR_ENV=production` refuses
+  to start with these defaults.
 - **Leave arithmetic is still simple.** There are no half days, time zones, monthly accrual, or
   part-time allowances (everyone gets 18 days), and one holiday calendar applies to everyone.
   Sick leave is not tracked, as the handbook says.
@@ -513,19 +528,20 @@ fix in view, so they are not a held-out test.
 - **Calendar changes don't reprice leave.** Instead of recalculating active requests, a change to
   a weekday they cover is refused. A holiday added between a preview and its submission (at most
   10 minutes) moves the end date without a new preview.
-- **Storage is SQLite.** Its write lock serializes all requests, and there are no backups: copy
-  the database file before a downgrade, since a downgrade drops columns and their data. The
+- **Storage is SQLite, in one server process.** Its write lock serializes all requests. The chat
+  session lock and the IP limit are per process too, so the app can't run as several copies.
+  `python -m hr_assistant.backup` makes consistent copies, but they stay on the same server unless
+  you move them. Back up before a downgrade, since a downgrade drops columns and their data. The
   migrations use SQLite-specific steps and have only been tested on SQLite.
-- **Chat checkpoints are kept forever.** `chat_state.db` has no retention policy or clean-up, and
-  it holds masked messages and leave reasons. A waiting preview's confirmation token still expires
-  after 10 minutes; confirming later gets a clear rejection. The session lock is per process, so
-  running several server processes on one chat file is not supported.
+- **Chats and traces are kept for 30 days** (`HR_RETENTION_DAYS`), then deleted. `chat_state.db`
+  holds masked messages and leave reasons. A waiting preview's confirmation token still expires
+  after 10 minutes; confirming later gets a clear rejection.
 - **RAG** is BM25 over one small handbook. The answers are verbatim handbook sentences, which is
   safe but terse. There is no reranking, and it has been evaluated only on 62 synthetic cases.
 - **Dates** cover common English wording only, such as weekdays, "tomorrow", "in N days", and
   explicit dates. Anything else gets a request for YYYY-MM-DD, never a guess.
 - **Masking** covers emails and IDs shaped like `E123`. Names and other personal data in free text
-  are not masked. Traces are local files with no retention policy.
+  are not masked. Traces are local files, deleted after `HR_RETENTION_DAYS`.
 - **No independent security review** has been done. There is no threat model or dependency
   audit, and HTTPS has to be set up in front of the app.
 - **The web app** has been checked in Edge only, by an automated walkthrough with screenshots. It

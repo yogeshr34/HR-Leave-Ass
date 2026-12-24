@@ -31,6 +31,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -169,17 +170,64 @@ def _trace() -> Trace:
     return trace if trace is not None else Trace("chat.untraced", {})
 
 
+class _ActivityStore:
+    """When each chat session was last used, so that old sessions can be deleted.
+
+    With the SQLite checkpointer this is a ``chat_activity`` table in the same
+    file (sharing the checkpointer's lock); otherwise a dict in memory.
+    """
+
+    def __init__(self, checkpointer: Any, now: float):
+        self._conn = getattr(checkpointer, "conn", None)
+        self._lock = getattr(checkpointer, "lock", None) or threading.Lock()
+        self._memory: dict[str, float] = {}
+        if self._conn is not None:
+            with self._lock:
+                self._conn.execute("CREATE TABLE IF NOT EXISTS chat_activity "
+                                   "(thread_id TEXT PRIMARY KEY, last_used REAL NOT NULL)")
+                # Sessions saved before this table existed count as used now.
+                self._conn.execute("INSERT OR IGNORE INTO chat_activity "
+                                   "SELECT DISTINCT thread_id, ? FROM checkpoints", (now,))
+                self._conn.commit()
+
+    def touch(self, thread_id: str, when: float) -> None:
+        with self._lock:
+            if self._conn is None:
+                self._memory[thread_id] = when
+                return
+            self._conn.execute("INSERT INTO chat_activity VALUES (?, ?) ON CONFLICT(thread_id) "
+                               "DO UPDATE SET last_used = excluded.last_used", (thread_id, when))
+            self._conn.commit()
+
+    def older_than(self, cutoff: float) -> list[str]:
+        with self._lock:
+            if self._conn is None:
+                return [t for t, when in self._memory.items() if when < cutoff]
+            return [row[0] for row in self._conn.execute(
+                "SELECT thread_id FROM chat_activity WHERE last_used < ?", (cutoff,))]
+
+    def forget(self, thread_id: str) -> None:
+        with self._lock:
+            if self._conn is None:
+                self._memory.pop(thread_id, None)
+                return
+            self._conn.execute("DELETE FROM chat_activity WHERE thread_id = ?", (thread_id,))
+            self._conn.commit()
+
+
 class HRAssistant:
     def __init__(self, service: LeaveService, policy_qa: PolicyQA, client_factory: Callable[[], Any],
                  model: str, tracer: Tracer, today: Callable[[], date] = date.today,
-                 checkpointer: Any = None):
+                 checkpointer: Any = None, now: Callable[[], float] = time.time):
         self.service = service
         self.policy_qa = policy_qa
         self._client_factory = client_factory
         self.model = model
         self.tracer = tracer
         self._today = today
+        self._now = now
         self._checkpointer = checkpointer if checkpointer is not None else InMemorySaver()
+        self._activity = _ActivityStore(self._checkpointer, now())
         self.graph = self._build_graph().compile(checkpointer=self._checkpointer)
         # One session's messages are handled one at a time; different sessions run in parallel.
         self._locks = [threading.Lock() for _ in range(64)]
@@ -198,6 +246,16 @@ class HRAssistant:
         conn = getattr(self._checkpointer, "conn", None)
         if conn is not None:
             conn.close()
+
+    def prune(self, cutoff: float) -> int:
+        """Delete chat sessions last used before ``cutoff`` (Unix seconds). Returns how many."""
+        deleted = 0
+        for thread_id in self._activity.older_than(cutoff):
+            with self._locks[hash(thread_id) % len(self._locks)]:
+                self._checkpointer.delete_thread(thread_id)
+                self._activity.forget(thread_id)
+            deleted += 1
+        return deleted
 
     # ---------- public API ----------
 
@@ -238,7 +296,7 @@ class HRAssistant:
 
     def state(self, actor_id: str, session_id: str) -> dict[str, Any]:
         """Where a chat session stands, so a reloaded page can show it again."""
-        with self._turn(None, actor_id, session_id) as config:
+        with self._turn(None, actor_id, session_id, touch=False) as config:
             values = self.graph.get_state(config).values
             pending, draft = values.get("pending"), values.get("draft")
             if pending and self._waiting(config):
@@ -255,7 +313,7 @@ class HRAssistant:
     # ---------- session handling ----------
 
     @contextmanager
-    def _turn(self, trace: Trace | None, actor_id: str, session_id: str) -> Iterator[dict]:
+    def _turn(self, trace: Trace | None, actor_id: str, session_id: str, touch: bool = True) -> Iterator[dict]:
         config = {"configurable": {"thread_id": session_id}}
         with self._locks[hash(session_id) % len(self._locks)]:
             owner = self.graph.get_state(config).values.get("actor_id")
@@ -266,6 +324,8 @@ class HRAssistant:
                 yield config
             finally:
                 _current_trace.reset(token)
+                if touch:
+                    self._activity.touch(session_id, self._now())
 
     def _waiting(self, config: dict) -> bool:
         return any(task.interrupts for task in self.graph.get_state(config).tasks)
