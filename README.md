@@ -1,5 +1,7 @@
 # Enterprise HR Leave Assistant
 
+[![tests](https://github.com/yogeshr34/HR-Leave-Ass/actions/workflows/tests.yml/badge.svg)](https://github.com/yogeshr34/HR-Leave-Ass/actions/workflows/tests.yml)
+
 A learning prototype of an AI assistant that answers HR leave-policy questions
 from a Markdown handbook, with citations, and helps employees check and request
 leave. A web app with sign-in lets employees request leave, managers approve
