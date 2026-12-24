@@ -128,3 +128,7 @@ These need decisions or work beyond this repository:
   real employees use it.
 - **Off-site backups and monitoring** (alerts when the health check fails) are
   up to the server you run it on.
+- **Serverless hosts** such as Vercel or Netlify Functions. They can't run the
+  local model, their disk is temporary, and each instance would have its own
+  SQLite file, so sign-ins and leave data would not be shared. Use a server or
+  VM that keeps running and has a disk that persists.
