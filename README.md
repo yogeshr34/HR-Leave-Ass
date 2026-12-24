@@ -4,10 +4,12 @@
 
 A learning prototype of an AI assistant that answers HR leave-policy questions
 from a Markdown handbook, with citations, and helps employees check and request
-leave. A web app with sign-in lets employees request leave (counted in working
-days, with a balance history from a leave ledger), managers approve it, and HR
-see everyone, keep the holiday calendar, and close the leave year with
-carry-over. **Not production-ready**: all data is fictional.
+leave. The chat is a LangGraph state graph: a request can be given over several
+messages, and nothing is submitted until the user confirms. A web app with
+sign-in lets employees request leave (counted in working days, with a balance
+history from a leave ledger), managers approve it, and HR see everyone, keep
+the holiday calendar, and close the leave year with carry-over.
+**Not production-ready**: all data is fictional.
 
 All code and documentation are in [hr_assistant/](hr_assistant/). See
 [hr_assistant/README.md](hr_assistant/README.md) for the architecture, the

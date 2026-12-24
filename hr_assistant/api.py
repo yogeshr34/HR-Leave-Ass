@@ -36,7 +36,7 @@ from .config import Settings
 from .db import DEMO_EMPLOYEES, DEMO_PASSWORD
 from .errors import LeaveError
 from .schemas import (
-    EMPLOYEE_ID_PATTERN, BalanceOut, ChatConfirmIn, ChatIn, DecisionIn, EmployeeOut, HolidayIn, HolidayOut,
+    EMPLOYEE_ID_PATTERN, IDEMPOTENCY_KEY_PATTERN, BalanceOut, ChatConfirmIn, ChatIn, DecisionIn, EmployeeOut, HolidayIn, HolidayOut,
     LeaveRequestIn, LeaveRequestOut, LeaveSubmission, LeaveYearOut, LedgerEntryOut, LoginIn, PasswordChangeIn, PreviewOut,
     QuestionIn, SubmitOut, YearEndOut,
 )
@@ -279,6 +279,11 @@ def create_app(settings: Settings | None = None, *, llm_client: Any = None,
     @app.post("/chat/cancel")
     def chat_cancel(body: ChatConfirmIn, user: User, c: Deps) -> dict:
         return c.assistant.cancel(user.employee_id, body.session_id)
+
+    @app.get("/chat/state")
+    def chat_state(session_id: Annotated[str, Query(pattern=IDEMPOTENCY_KEY_PATTERN)], user: User, c: Deps) -> dict:
+        """Where this chat session stands: a preview waiting for confirmation, or the details still missing."""
+        return c.assistant.state(user.employee_id, session_id)
 
     return app
 

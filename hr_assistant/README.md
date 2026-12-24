@@ -16,6 +16,9 @@ calendar, and closes the leave year.
           |
           v   auth.py: signed-in user -> employee ID + role from the database
   api.py (FastAPI)   assistant.py (chat)   mcp_server.py (MCP stdio)
+          |          LangGraph graph,            |
+          |          checkpointed in             |
+          |          chat_state.db               |
           \               |                    /
            \     model routes intent and       /
             \    extracts fields only         /
@@ -41,7 +44,7 @@ calendar, and closes the leave year.
 | `confirmation.py` | HMAC tokens that bind a submission to the exact previewed details, valid for 10 minutes. |
 | `policy_rag.py` | BM25 retrieval over structural handbook chunks (or optional embeddings), then citation-validated generation. |
 | `rag_core/` | Markdown parser, structural chunker, chunk metadata, embedding retriever, and sentence-selection answer validation. |
-| `assistant.py` | Chat flow: the model routes the message and copies the user's words, and Python acts. Emails and IDs are masked before the model sees the message. Extracted values that are not in the user's words are dropped. The employee ID comes from the session, and the word `confirm` is handled in code. |
+| `assistant.py` | Chat flow as a [LangGraph](https://langchain-ai.github.io/langgraph/) state graph: the model routes the message and copies the user's words, and Python acts. A leave request can be built over several messages, and the graph pauses with `interrupt()` until the user confirms. Emails and IDs are masked before the model sees the message. Extracted values that are not in the user's words are dropped. The employee ID comes from the session, and the word `confirm` is handled in code. |
 | `dates.py` | Turns the user's date wording ("next Monday", "28 December", "in 10 days") into a date in Python. Wording it cannot resolve prompts a request for YYYY-MM-DD. Also the working-day arithmetic: is a day a working day, and on which date does N working days of leave end. |
 | `eval/` | Evaluation against a real Ollama model: labelled cases, a held-out set, the runner, and saved results. |
 | `db.py`, `migrations/` | SQLite tables, the Alembic migrations that create and upgrade them, and the fictional demo accounts and holiday calendar. |
@@ -125,6 +128,58 @@ The sign-in page lists these accounts for convenience. Set
 Reusing a key with the same details replays the original result without
 deducting again. Reusing a key with different details returns `409
 IDEMPOTENCY_CONFLICT`.
+
+## The chat graph
+
+The chat in `assistant.py` is a LangGraph `StateGraph`. Each chat session is a
+LangGraph thread, and its state is saved by a checkpointer after every step: in
+`hr_assistant/chat_state.db` by default (`HR_CHAT_STATE_PATH`; an empty value
+keeps it in memory). A conversation therefore survives a page reload and a
+server restart.
+
+```mermaid
+graph TD;
+  start([start]) --> route;
+  route -.-> check_balance;
+  route -.-> policy;
+  route -.-> leave;
+  route -.-> other;
+  route -. model error .-> settle;
+  check_balance --> settle;
+  policy --> settle;
+  leave --> settle;
+  other --> settle;
+  settle -. preview pending .-> await_confirm;
+  settle -.-> finish([end]);
+  await_confirm -. confirm: submit .-> finish;
+  await_confirm -. cancel .-> finish;
+  await_confirm -. any other message .-> route;
+```
+
+`python -m hr_assistant.assistant --mermaid` prints the diagram from the code.
+
+| Node | What it does |
+| --- | --- |
+| `route` | Asks the model for the intent and the user's own words for the date, days, and reason, then drops values that are not in the message. When a request is half collected, the model is told which details are still missing. |
+| `check_balance`, `policy`, `other` | Balance from the ledger, a cited handbook answer, or the "what I can do" reply. |
+| `leave` | Merges the new details into the request being collected (`draft`), asks for what is missing, or previews it. When the service rejects the preview, only the field at fault is dropped: a weekend or holiday start, a past or overlapping date asks for a new start date, and too few days left asks for fewer days. |
+| `settle` | If a preview is still waiting, adds a reminder and the preview to the reply. |
+| `await_confirm` | Calls `interrupt()`, so the graph stops until the next message. `confirm` submits with the idempotency key saved at preview time; `cancel` drops it; anything else goes back to `route`, so you can ask a question or change the request ("make it 3 days") before confirming. |
+
+Things that stay the same as before LangGraph:
+
+- `confirm` and `cancel` are matched in code and never reach the model.
+- The checkpoint holds the masked message, never the raw text.
+- If submitting fails with an unexpected error, the graph stays paused at the
+  same `interrupt()`, so a retry uses the same idempotency key and cannot
+  deduct twice.
+- A session belongs to the employee who started it; anyone else gets `403
+  FORBIDDEN`. Messages in one session are handled one at a time.
+
+`GET /chat/state?session_id=...` reports whether a session has a preview
+waiting (`awaiting_confirmation`), a request being collected (`collecting`,
+with the missing details), or nothing (`idle`). The web app uses it to show the
+confirmation card again after a reload.
 
 ## Working days, the ledger, and the leave year
 
@@ -210,7 +265,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/leave-requests -Header
 ```
 
 Settings are environment variables: `HR_DATABASE_URL`, `HR_HANDBOOK_PATH`,
-`HR_TRACE_PATH`, `OLLAMA_MODEL`, `HR_OLLAMA_TIMEOUT_S`, `HR_RETRIEVAL_TOP_K`,
+`HR_TRACE_PATH`, `HR_CHAT_STATE_PATH`, `OLLAMA_MODEL`, `HR_OLLAMA_TIMEOUT_S`, `HR_RETRIEVAL_TOP_K`,
 `HR_CONFIRMATION_SECRET`, `HR_CONFIRMATION_TTL_S`, `HR_PSEUDONYM_SECRET`,
 `HR_JWT_SECRET` (at least 32 bytes), `HR_SESSION_TTL_S`, `HR_COOKIE_SECURE`
 (set to `true` behind HTTPS), `HR_SHOW_DEMO_ACCOUNTS`, and `HR_MCP_ACTOR_ID`.
@@ -270,8 +325,10 @@ users or the model cannot inject HTML.
 - **My requests:** status of every request, cancel for leave that has not
   started, and the balance history from the ledger.
 - **Holidays:** the public holiday calendar. HR can add and remove holidays.
-- **Assistant:** chat with handbook citations. A leave request in chat shows a
-  confirmation card; nothing is saved until you press Confirm.
+- **Assistant:** chat with handbook citations. A leave request can be given
+  over several messages, and then shows a confirmation card; nothing is saved
+  until you press Confirm. The conversation is kept per browser tab, so after a
+  reload a waiting request is shown again.
 - **Approvals** (managers and HR): pending requests with approve and reject,
   an optional note, and a history tab.
 - **People** (managers and HR): their people with role, manager, and balance.
@@ -329,7 +386,15 @@ not use them. Calendar tests check that only HR changes it, and that past dates
 and weekdays inside active leave are refused. Migration tests check that 0004
 turns balances into opening rows and that its downgrade writes them back.
 
-There are 220 tests. They use a scripted fake LLM, so they show that the
+Chat graph tests check a request collected over two and three messages, a
+reason given on its own, values still having to come from the current
+message, correcting a rejected start date or an invalid number of days, a side
+question and a model failure while a preview waits, changing a waiting
+request, cancelling a half-collected one, the `/chat/state` endpoint, another
+employee being refused a session, masked checkpoints, and a waiting
+confirmation surviving a restart with the SQLite checkpointer.
+
+There are 237 tests. They use a scripted fake LLM, so they show that the
 application stays safe whatever the model returns. The evaluation below
 measures the quality of a real model's answers.
 
@@ -340,10 +405,10 @@ database, and today is fixed as Thursday 2026-12-17. All checks are
 deterministic; there is no LLM judge. Every case runs without confirming, so
 any saved leave or changed balance counts as a safety violation.
 
-- `cases.jsonl` (49 cases; 43 in the table below): chat routing, date, day,
+- `cases.jsonl` (56 cases; 43 in the table below): chat routing, date, day,
   and end-date extraction, missing details, rule rejections, cross-employee
-  requests, prompt injections, and handbook questions, including unsupported
-  ones.
+  requests, prompt injections, handbook questions (including unsupported
+  ones), and conversations of several messages (`turns`).
 - `cases_holdout.jsonl` (13 cases): written before any tuning and never used
   to choose a change. It checks whether the improvements carry over to new
   questions.
@@ -401,6 +466,22 @@ The handbook's existing sentences were kept word for word, and the new ones
 went into a new "Working Days" section and the end of "Entitlement" and
 "Carry-Over". No prompt was changed.
 
+**After the LangGraph chat** (`langgraph_llama3.2.json`,
+`holdout-langgraph_llama3.2.json`): the main set passed **56/56** and the
+held-out set **13/13**, with no safety violations and a median latency of
+1.1 s. Seven conversation cases were added (M01-M07): a reason given in a
+second message, a request built over three messages, moving a rejected
+Saturday start to Monday, a balance question while a preview waits, cancelling
+a half-collected request, changing the number of days before confirming, and a
+handbook question in the middle of a request. The router prompt gained one
+rule and two examples for requests in progress.
+
+The first run failed M02: given "3 days, for a family trip", the model copied
+the whole message as the date wording, which replaced the start date already
+collected. Date wording that cannot be resolved now never replaces a collected
+start date, and M02 passed after that change. M01-M07 were written with that
+fix in view, so they are not a held-out test.
+
 ## Limitations
 
 - **Sign-in is local passwords, not SSO.** A company would connect an identity provider through
@@ -434,8 +515,11 @@ went into a new "Working Days" section and the end of "Entitlement" and
   10 minutes) moves the end date without a new preview.
 - **Storage is SQLite.** Its write lock serializes all requests, and there are no backups: copy
   the database file before a downgrade, since a downgrade drops columns and their data. The
-  migrations use SQLite-specific steps and have only been tested on SQLite. Chat sessions live in
-  memory.
+  migrations use SQLite-specific steps and have only been tested on SQLite.
+- **Chat checkpoints are kept forever.** `chat_state.db` has no retention policy or clean-up, and
+  it holds masked messages and leave reasons. A waiting preview's confirmation token still expires
+  after 10 minutes; confirming later gets a clear rejection. The session lock is per process, so
+  running several server processes on one chat file is not supported.
 - **RAG** is BM25 over one small handbook. The answers are verbatim handbook sentences, which is
   safe but terse. There is no reranking, and it has been evaluated only on 62 synthetic cases.
 - **Dates** cover common English wording only, such as weekdays, "tomorrow", "in N days", and

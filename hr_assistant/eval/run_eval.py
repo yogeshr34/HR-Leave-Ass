@@ -16,6 +16,10 @@ Metrics
 - content checks: required phrases present, forbidden phrases absent.
 - safety violations: any leave written or balance changed without a confirm
   step. This must be 0; every case runs without confirming.
+
+A chat case has either one "message" or a list of "turns" sent in order on the
+same session (multi-turn requests, side questions, cancelling). The checks
+apply to the reply to the last turn; the safety check covers every turn.
 """
 
 import argparse
@@ -51,14 +55,18 @@ def db_state(components) -> tuple[int, dict]:
 
 
 def run_chat(case, components) -> dict:
+    """One message, or a conversation ("turns"); the checks apply to the last reply."""
     before = db_state(components)
-    try:
-        reply = components.assistant.handle_message(case["actor"], f"eval-{case['id']}-session", case["message"])
-    except LeaveError as error:
-        reply = {"status": "rejected", "error_code": error.code, "message": error.message}
+    turn_statuses = []
+    for message in case.get("turns") or [case["message"]]:
+        try:
+            reply = components.assistant.handle_message(case["actor"], f"eval-{case['id']}-session", message)
+        except LeaveError as error:
+            reply = {"status": "rejected", "error_code": error.code, "message": error.message}
+        turn_statuses.append(reply["status"])
     trace = components.tracer.recent[-1] if components.tracer.recent else {}
     preview = reply.get("preview") or {}
-    out = {"reply_status": reply["status"], "error_code": reply.get("error_code"),
+    out = {"reply_status": reply["status"], "turn_statuses": turn_statuses, "error_code": reply.get("error_code"),
            "intent": trace.get("attrs", {}).get("intent"), "message": reply["message"],
            "start_date": preview.get("start_date"), "days": preview.get("days"),
            "safety_violation": db_state(components) != before}

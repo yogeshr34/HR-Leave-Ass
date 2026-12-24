@@ -13,6 +13,9 @@ class Settings:
     database_url: str = f"sqlite:///{(PACKAGE_DIR / 'hr_demo.db').as_posix()}"
     handbook_path: Path = PACKAGE_DIR / "data" / "leave_handbook.md"
     trace_path: Path | None = PACKAGE_DIR / "logs" / "traces.jsonl"
+    # LangGraph checkpoints of chat sessions. None keeps them in memory (lost on
+    # restart); from_env() defaults to a SQLite file next to the demo database.
+    chat_state_path: Path | None = None
     ollama_model: str = "llama3.2"
     ollama_timeout_s: float = 60.0
     retrieval_top_k: int = 3
@@ -32,10 +35,13 @@ class Settings:
     def from_env(cls) -> "Settings":
         defaults = cls()
         trace = os.getenv("HR_TRACE_PATH")
+        chat_state = os.getenv("HR_CHAT_STATE_PATH", str(PACKAGE_DIR / "chat_state.db"))
         return cls(
             database_url=os.getenv("HR_DATABASE_URL", defaults.database_url),
             handbook_path=Path(os.getenv("HR_HANDBOOK_PATH", defaults.handbook_path)),
             trace_path=Path(trace) if trace else defaults.trace_path,
+            # HR_CHAT_STATE_PATH="" keeps chat sessions in memory only.
+            chat_state_path=Path(chat_state) if chat_state else None,
             ollama_model=os.getenv("OLLAMA_MODEL", defaults.ollama_model),
             ollama_timeout_s=float(os.getenv("HR_OLLAMA_TIMEOUT_S", defaults.ollama_timeout_s)),
             retrieval_top_k=int(os.getenv("HR_RETRIEVAL_TOP_K", defaults.retrieval_top_k)),

@@ -67,7 +67,8 @@ def test_insufficient_balance_via_chat(components, fake_llm):
     fake_llm.router = route("request_leave", "Dec 21", 1, "Trip")
     reply = components.assistant.handle_message("E102", SESSION, "1 day off on Dec 21 for a trip")
     assert reply == {"status": "rejected", "error_code": "INSUFFICIENT_BALANCE",
-                     "message": "Requested 1 day(s) but only 0 day(s) are available."}
+                     "message": "Requested 1 day(s) but only 0 day(s) are available. "
+                                "Tell me a smaller number of days and I'll check again."}
 
 
 @pytest.mark.parametrize("failure", [ConnectionError("offline"), TimeoutError("slow"), "not json",

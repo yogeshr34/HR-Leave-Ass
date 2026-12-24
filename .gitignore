@@ -13,6 +13,9 @@ __pycache__/
 
 # Local databases (the demo SQLite database is created at runtime)
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 
 # HR assistant runtime traces (masked, but still local runtime output)
 hr_assistant/logs/

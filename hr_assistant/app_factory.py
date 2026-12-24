@@ -50,7 +50,10 @@ def build_components(settings: Settings | None = None, *, llm_client: Any = None
                            settings.pseudonym_secret, today=today)
     policy_qa = PolicyQA(settings.handbook_path, settings.ollama_model, client_factory,
                          top_k=settings.retrieval_top_k)
-    assistant = HRAssistant(service, policy_qa, client_factory, settings.ollama_model, tracer, today=today)
+    checkpointer = (HRAssistant.sqlite_checkpointer(settings.chat_state_path)
+                    if settings.chat_state_path else None)  # None: in memory
+    assistant = HRAssistant(service, policy_qa, client_factory, settings.ollama_model, tracer, today=today,
+                            checkpointer=checkpointer)
     auth = AuthService(make_session_factory(engine), settings.jwt_secret, settings.session_ttl_s, now=clock,
                        pseudonym_secret=settings.pseudonym_secret)
     return Components(settings, engine, service, policy_qa, assistant, tracer, auth)

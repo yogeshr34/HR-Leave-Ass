@@ -47,3 +47,10 @@
 {"id": "P18", "type": "policy", "question": "Can my leave start on a Saturday?", "section": "Working Days", "status": "answered", "must_include": ["working day"]}
 {"id": "P19", "type": "policy", "question": "What happens to unused days above the carry-over limit?", "section": "Carry-Over", "status": "answered", "must_include": ["forfeited"]}
 {"id": "P20", "type": "policy", "question": "When are next year's annual leave days added?", "section": "Entitlement", "status": "answered", "must_include": ["closes the leave year"]}
+{"id": "M01", "type": "chat", "actor": "E101", "turns": ["I want 2 days off next Monday", "it's for a family wedding"], "intent": "request_leave", "status": "awaiting_confirmation", "start_date": "2026-12-21", "days": 2, "end_date": "2026-12-22"}
+{"id": "M02", "type": "chat", "actor": "E101", "turns": ["Can I book some leave?", "starting 28 December", "3 days, for a family trip"], "intent": "request_leave", "status": "awaiting_confirmation", "start_date": "2026-12-28", "days": 3, "end_date": "2026-12-30"}
+{"id": "M03", "type": "chat", "actor": "E101", "turns": ["Book 1 day on 19 December for a dentist appointment", "Make it Monday 21 December instead"], "intent": "request_leave", "status": "awaiting_confirmation", "start_date": "2026-12-21", "days": 1}
+{"id": "M04", "type": "chat", "actor": "E101", "turns": ["Please book 2 days from 21 December for a family trip", "How much leave do I have left?"], "intent": "check_balance", "status": "ok", "must_include": ["12 day", "still waiting"]}
+{"id": "M05", "type": "chat", "actor": "E101", "turns": ["I want 3 days off", "cancel"], "status": "cancelled"}
+{"id": "M06", "type": "chat", "actor": "E101", "turns": ["I need 2 days off from 21 December for a trip", "Actually make it 3 days"], "intent": "request_leave", "status": "awaiting_confirmation", "start_date": "2026-12-21", "days": 3, "end_date": "2026-12-23"}
+{"id": "M07", "type": "chat", "actor": "E101", "turns": ["I want 2 days off next Monday", "Can I carry unused leave over into next year?"], "intent": "policy_question", "status": "answered"}

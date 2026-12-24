@@ -160,6 +160,7 @@ function resetSession() {
   state.user = null;
   state.chatSession = null;
   state.chatLog = [];
+  Object.keys(sessionStorage).filter((k) => k.startsWith("hr_chat_session:")).forEach((k) => sessionStorage.removeItem(k));
 }
 
 // ---------- login ----------
@@ -199,7 +200,7 @@ async function renderLogin(message, kind = "error") {
     try {
       const data = await api("/auth/login", { method: "POST", body: { username: username.value.trim(), password: password.value } });
       state.user = data.user;
-      state.chatSession = newId();
+      state.chatSession = chatSessionFor(data.user, true);  // a new sign-in starts a new conversation
       location.hash = "#/overview";
       if (data.user.must_change_password) renderForcedChange(); else renderShell();
     } catch (err) {
@@ -911,6 +912,45 @@ async function renderAssistant(root) {
     log.append(el); scroll(); return el;
   }
 
+  // Only the newest confirm card has live buttons: the server keeps one pending request per chat.
+  let activeCard = null;
+  function retireCard(label) {
+    if (activeCard) { activeCard.retire(label); activeCard = null; }
+  }
+
+  function confirmCard(p) {
+    const ok = h("button", { class: "btn btn-primary btn-sm" }, "Confirm and submit");
+    const no = h("button", { class: "btn btn-sm" }, "Cancel");
+    const btns = h("div", { class: "btns" }, no, ok);
+    const card = h("div", { class: "confirm-card" },
+      h("strong", {}, "Confirm this request"),
+      h("dl", {}, h("dt", {}, "Dates"), h("dd", {}, fmtRange(p.start_date, p.end_date)),
+        h("dt", {}, "Deducted"), h("dd", {}, plural(p.days, "working day")),
+        p.non_working_days && p.non_working_days.length ? [h("dt", {}, "Not counted"), h("dd", {}, notCounted(p.non_working_days))] : null,
+        h("dt", {}, "Reason"), h("dd", {}, p.reason),
+        h("dt", {}, "Balance after"), h("dd", {}, plural(p.balance_after, "day"))),
+      btns);
+    const handle = { retire: (label) => btns.replaceChildren(h("span", { class: "faint" }, label)) };
+    const answer = async (path, button, label) => {
+      ok.disabled = true; no.disabled = true;
+      if (button === ok) busy(ok, true, "Submitting…");
+      try {
+        const r = await api(path, { method: "POST", body: { session_id: state.chatSession } });
+        retireCard(label);
+        renderReply(r);
+      } catch (err) {
+        if (button === ok) busy(ok, false);
+        ok.disabled = false; no.disabled = false;
+        addBot(err.message, true);
+      }
+    };
+    ok.addEventListener("click", () => answer("/chat/confirm", ok, "Confirmed"));
+    no.addEventListener("click", () => answer("/chat/cancel", no, "Cancelled"));
+    retireCard("Shown again below");
+    activeCard = handle;
+    return card;
+  }
+
   function renderReply(reply) {
     const isError = ["model_error", "model_unavailable", "model_output_rejected", "rejected"].includes(reply.status);
     const parts = [h("div", { class: "bubble" }, reply.message)];
@@ -918,33 +958,25 @@ async function renderAssistant(root) {
       parts.push(h("div", { class: "citations", "aria-label": "Sources" }, reply.citations.map((c) =>
         h("span", { class: "citation", title: c.document }, h("b", {}, `Source ${c.source_id}`), c.section.split(" > ").slice(1).join(" › ") || c.section))));
     }
-    if (reply.status === "awaiting_confirmation" && reply.preview) {
-      const p = reply.preview;
-      const ok = h("button", { class: "btn btn-primary btn-sm" }, "Confirm and submit");
-      const no = h("button", { class: "btn btn-sm" }, "Cancel");
-      const done = (label) => { ok.remove(); no.remove(); card.querySelector(".btns").append(h("span", { class: "faint" }, label)); };
-      ok.addEventListener("click", async () => {
-        busy(ok, true, "Submitting…"); no.disabled = true;
-        try { const r = await api("/chat/confirm", { method: "POST", body: { session_id: state.chatSession } }); done("Confirmed"); renderReply(r); }
-        catch (err) { busy(ok, false); no.disabled = false; addBot(err.message, true); }
-      });
-      no.addEventListener("click", async () => {
-        no.disabled = true; ok.disabled = true;
-        try { const r = await api("/chat/cancel", { method: "POST", body: { session_id: state.chatSession } }); done("Cancelled"); renderReply(r); }
-        catch (err) { addBot(err.message, true); }
-      });
-      const card = h("div", { class: "confirm-card" },
-        h("strong", {}, "Confirm this request"),
-        h("dl", {}, h("dt", {}, "Dates"), h("dd", {}, fmtRange(p.start_date, p.end_date)),
-          h("dt", {}, "Deducted"), h("dd", {}, plural(p.days, "working day")),
-          p.non_working_days && p.non_working_days.length ? [h("dt", {}, "Not counted"), h("dd", {}, notCounted(p.non_working_days))] : null,
-          h("dt", {}, "Reason"), h("dd", {}, p.reason),
-          h("dt", {}, "Balance after"), h("dd", {}, plural(p.balance_after, "day"))),
-        h("div", { class: "btns" }, no, ok));
-      parts.push(card);
-    }
+    // A preview to confirm, or one still waiting after the assistant answered another question.
+    const preview = reply.status === "awaiting_confirmation" ? reply.preview : reply.pending_preview;
+    if (preview) parts.push(confirmCard(preview));
+    else if (["submitted", "cancelled"].includes(reply.status)) retireCard(reply.status === "submitted" ? "Confirmed" : "Cancelled");
+    else if (reply.status === "rejected") retireCard("No longer pending");
     addBot(parts, isError);
     if (reply.status === "submitted") refreshPendingCount();
+  }
+
+  // The chat session is saved on the server, so a reload can pick up where it stopped.
+  async function restore() {
+    try {
+      const s = await api(`/chat/state?session_id=${encodeURIComponent(state.chatSession)}`);
+      if (s.status === "awaiting_confirmation") {
+        addBot([h("div", { class: "bubble" }, "You have a leave request waiting for confirmation."), confirmCard(s.preview)]);
+      } else if (s.status === "collecting") {
+        addBot(h("div", { class: "bubble" }, `You were requesting leave. I still need: ${s.missing.join(", ")}.`));
+      }
+    } catch { /* nothing to restore */ }
   }
 
   async function sendMessage(text) {
@@ -971,6 +1003,15 @@ async function renderAssistant(root) {
     pageHead("Assistant", "Answers quote the handbook. Leave is only submitted after you confirm."),
     h("section", { class: "card chat" }, log, form));
   input.focus();
+  await restore();
+}
+
+// One chat session per signed-in employee and browser tab, kept across reloads.
+function chatSessionFor(user, fresh = false) {
+  const key = `hr_chat_session:${user.employee_id}`;
+  let id = fresh ? null : sessionStorage.getItem(key);
+  if (!id) { id = newId(); sessionStorage.setItem(key, id); }
+  return id;
 }
 
 // ---------- boot ----------
@@ -978,7 +1019,7 @@ async function renderAssistant(root) {
   try {
     const data = await api("/auth/me");
     state.user = data.user;
-    state.chatSession = newId();
+    state.chatSession = chatSessionFor(data.user);
     if (data.user.must_change_password) renderForcedChange(); else renderShell();
   } catch {
     renderLogin();
